@@ -1,14 +1,9 @@
-/**
- * AuthContext.jsx — Unified Authentication State
- * Handles both Admin (JWT) and Customer (Email OTP) sessions.
- */
-
-import React, { createContext, useContext, useState, useCallback } from 'react'
+import { createContext, useContext, useState, useCallback } from 'react'
 import Cookies from 'js-cookie'
 
 const AuthContext = createContext(null)
 
-// ── Admin JWT Expiry Check ────────────────────────────────────────────────────
+// Admin JWT Expiry Check
 function isTokenExpired(token) {
   try {
     const payload = JSON.parse(atob(token.split('.')[1]))
@@ -21,14 +16,13 @@ function isTokenExpired(token) {
 const ADMIN_STORAGE_KEY = 'pk_admin_token'
 
 export function AuthProvider({ children }) {
-  // ════════════════════════════════════════════════════════════════════════
-  // ADMIN STATE (JWT via localStorage)
-  // ════════════════════════════════════════════════════════════════════════
+  // ADMIN STATE
   const [token, setToken] = useState(() => {
-    const stored = localStorage.getItem(ADMIN_STORAGE_KEY)
-    if (stored && !isTokenExpired(stored)) return stored
-    localStorage.removeItem(ADMIN_STORAGE_KEY)
-    return null
+    const stored = localStorage.getItem(ADMIN_STORAGE_KEY);
+    if (stored && !isTokenExpired(stored)) return stored;
+
+    localStorage.removeItem(ADMIN_STORAGE_KEY);
+    return null;
   })
 
   const adminLogin = useCallback((newToken) => {
@@ -41,17 +35,15 @@ export function AuthProvider({ children }) {
     setToken(null)
   }, [])
 
-  const isAdmin = Boolean(token && !isTokenExpired(token))
+  const isAdmin = Boolean(token && !isTokenExpired(token));
 
-  // ════════════════════════════════════════════════════════════════════════
-  // CUSTOMER STATE (Email via Cookies)
-  // ════════════════════════════════════════════════════════════════════════
+  // CUSTOMER STATE
   const [customerEmail, setCustomerEmail] = useState(() => {
     return Cookies.get('customerEmail') || null
   })
 
   const customerLogin = useCallback((email) => {
-    Cookies.set('customerEmail', email, { expires: 30 }) // Remember for 30 days
+    Cookies.set('customerEmail', email, { expires: 30 })
     setCustomerEmail(email)
   }, [])
 
@@ -64,7 +56,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={{
-      // Admin API (Preserved so existing admin pages don't break)
+      // Admin API
       token, isAdmin, login: adminLogin, logout: adminLogout,
       
       // Customer API

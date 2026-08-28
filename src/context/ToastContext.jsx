@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useCallback } from 'react'
 const ToastContext = createContext(undefined)
 
 export function ToastProvider({ children }) {
-  const [toast, setToast] = useState(null) // { name, imageUrl }
+  const [toast, setToast] = useState(null)
 
   const showToast = useCallback((name, imageUrl) => {
     setToast({ name, imageUrl })

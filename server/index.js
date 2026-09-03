@@ -223,14 +223,69 @@ app.get('/api/products/:id', async (req, res) => {
   }
 })
 
-// ══════════════════════════════════════════════════════════════════════════════
-// PUBLIC — POST /api/create-order  (Razorpay — PRESERVED EXACTLY)
-// ══════════════════════════════════════════════════════════════════════════════
+// PUBLIC — POST /api/create-order
 app.post('/api/create-order', async (req, res) => {
   try {
-    const { amount } = req.body
-    if (typeof amount !== 'number' || amount <= 0) {
-      return res.status(400).json({ success: false, error: 'amount must be a positive number (INR)' })
+    const { items } = req.body
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ 
+        success: false, 
+        error: 'amount must be a positive number (INR)' 
+      })
+    }
+
+    const productIds = items.map(item => item.id);
+
+    const products = await prisma.product.findMany({
+      where: {
+        id: {
+          in: productIds
+        }
+      }
+    })
+
+    if (products.length !== productIds.length) {
+      return res.status(400).json({
+        success: false,
+        error: 'One or more products could not be found.',
+      })
+    }
+
+    const productsById = new Map(
+      products.map(product => [product.id, product])
+    );
+
+    let totalAmount = 0;
+
+    for (const item of items) {
+      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid quantity.',
+        })
+      }
+
+      const product = productsById.get(item.id)
+
+      if (!product.inStock) {
+        return res.status(400).json({
+          success: false,
+          error: `${product.name} is out of stock.`,
+        })
+      }
+
+      if (
+        product.maxQuantity !== null &&
+        item.quantity > product.maxQuantity
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: `${product.name} has a maximum quantity of ${product.maxQuantity}.`,
+        })
+      }
+
+      totalAmount += product.price * item.quantity
     }
 
     const order = await razorpay.orders.create({
@@ -240,7 +295,8 @@ app.post('/api/create-order', async (req, res) => {
       notes: { source: 'pahariknits-web' },
     })
 
-    console.log(`✅  Order created: ${order.id}  |  ₹${amount}`)
+    console.log(`✅  Order created: ${order.id}  |  ₹${amount}`);
+
     res.status(201).json({
       success: true,
       order_id: order.id,
@@ -248,8 +304,12 @@ app.post('/api/create-order', async (req, res) => {
       currency: order.currency,
     })
   } catch (err) {
-    console.error('create-order error:', err)
-    res.status(500).json({ success: false, error: 'Failed to create Razorpay order.' })
+    console.error('create-order error:', err);
+
+    res.status(500).json({ 
+      success: false, 
+      error: 'Failed to create Razorpay order.' 
+    })
   }
 })
 
@@ -459,264 +519,489 @@ app.get('/api/orders', async (req, res) => {
   }
 });
 
-// ══════════════════════════════════════════════════════════════════════════════
+async function updateInventory(items, productsById) {
+  for (const item of items) {
+    const product = productsById.get(item.id)
+
+    if (product.maxQuantity === null) {
+      continue
+    }
+
+    const newQuantity = Math.max(
+      0,
+      product.maxQuantity - item.quantity
+    )
+
+    try {
+      await prisma.product.update({
+        where: {
+          id: product.id,
+        },
+        data: {
+          maxQuantity: newQuantity,
+          inStock: newQuantity > 0,
+        },
+      })
+
+      console.log(
+        `Inventory updated: ${product.name} ` +
+        `(${product.maxQuantity} → ${newQuantity})`
+      )
+    } catch (error) {
+      console.error(
+        `Failed to update inventory for product ${product.id}:`,
+        error
+      )
+    }
+  }
+}
+
+async function sendOrderConfirmationEmail({
+  paymentId,
+  orderId,
+  amount,
+  items,
+  shipping,
+}) {
+  if (!brevoClient || !shipping?.email) {
+    return
+  }
+
+  try {
+    const itemsHtml = items
+      .map(item => `
+        <tr>
+          <td style="padding: 12px 8px; border-bottom: 1px solid #eee; color: #1A2D50;">
+            ${item.name} (x${item.quantity})
+          </td>
+          <td style="padding: 12px 8px; border-bottom: 1px solid #eee; text-align: right; color: #1A2D50; font-weight: bold;">
+            ₹${item.price * item.quantity}
+          </td>
+        </tr>
+      `)
+      .join('')
+
+    await brevoClient.transactionalEmails.sendTransacEmail({
+      subject: `Order Confirmed: #${paymentId.slice(-8).toUpperCase()}`,
+      htmlContent: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #E5E7EB; border-radius: 16px; overflow: hidden;">
+          <div style="background-color: #1A2D50; padding: 30px 20px; text-align: center;">
+            <h1 style="color: #FFFFFF; margin: 0; font-size: 24px; letter-spacing: 1px;">
+              PahariKnits
+            </h1>
+            <p style="color: #B8892E; margin: 8px 0 0 0; font-size: 14px; text-transform: uppercase; letter-spacing: 2px; font-weight: bold;">
+              Order Confirmed
+            </p>
+          </div>
+
+          <div style="padding: 30px 20px; background-color: #FFFFFF;">
+            <p style="font-size: 16px; color: #374151; line-height: 1.5; margin-top: 0;">
+              Hi <strong>${shipping.name}</strong>,
+            </p>
+
+            <p style="font-size: 15px; color: #4B5563; line-height: 1.6;">
+              Thank you for your purchase! We have received your order and are preparing it for shipment from the Himalayas. Here are your details:
+            </p>
+
+            <div style="background-color: #FBF9F6; padding: 20px; border-radius: 12px; margin: 25px 0; border: 1px solid #F3F4F6;">
+              <p style="margin: 0 0 8px 0; font-size: 14px; color: #6B7280;">
+                <strong>Order ID:</strong>
+                <span style="font-family: monospace; color: #1A2D50;">
+                  ${orderId}
+                </span>
+              </p>
+
+              <p style="margin: 0; font-size: 14px; color: #6B7280;">
+                <strong>Shipping To:</strong><br />
+                <span style="color: #1A2D50;">
+                  ${shipping.street}<br />
+                  ${shipping.city}, ${shipping.state} - ${shipping.pin}
+                </span>
+              </p>
+            </div>
+
+            <h3 style="color: #1A2D50; font-size: 16px; margin-bottom: 12px; border-bottom: 2px solid #B8892E; padding-bottom: 8px; display: inline-block;">
+              Order Summary
+            </h3>
+
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px;">
+              ${itemsHtml}
+              <tr>
+                <td style="padding: 16px 8px 8px 8px; font-weight: bold; text-align: right; color: #6B7280;">
+                  Total Paid:
+                </td>
+                <td style="padding: 16px 8px 8px 8px; font-weight: bold; text-align: right; color: #B8892E; font-size: 18px;">
+                  ₹${amount}
+                </td>
+              </tr>
+            </table>
+          </div>
+
+          <div style="background-color: #F9FAFB; padding: 20px; text-align: center; border-top: 1px solid #E5E7EB;">
+            <p style="margin: 0; font-size: 12px; color: #9CA3AF;">
+              If you have any questions or need to request a return, simply log in to your account or reply to this email.
+            </p>
+          </div>
+        </div>
+      `,
+      sender: {
+        name: 'PahariKnits',
+        email: process.env.EMAIL_USER || '',
+      },
+      to: [
+        {
+          email: shipping.email.trim().toLowerCase(),
+        },
+      ],
+    })
+
+    console.log(`Order receipt sent to ${shipping.email}`)
+  } catch (error) {
+    console.error(
+      'Failed to send order confirmation email:',
+      error
+    )
+  }
+}
+
+async function sendAdminOrderAlert({
+  amount,
+  items,
+  shipping,
+}) {
+  if (!brevoClient) {
+    return
+  }
+
+  try {
+    const adminEmail = (process.env.EMAIL_USER || '').trim()
+
+    if (!adminEmail) {
+      return
+    }
+
+    const itemsListText = items
+      .map(item => `${item.quantity}x ${item.name}`)
+      .join('\n')
+
+    await brevoClient.transactionalEmails.sendTransacEmail({
+      sender: {
+        name: 'PahariKnits',
+        email: adminEmail,
+      },
+      to: [
+        {
+          email: adminEmail,
+        },
+      ],
+      subject: `[New Order] ₹${amount} from ${shipping?.name || 'Customer'}`,
+      textContent: `
+      You just received a new order!
+
+      Customer: ${shipping?.name || 'N/A'}
+      Email: ${shipping?.email || 'N/A'}
+      Phone: ${shipping?.phone || 'N/A'}
+      Amount: ₹${amount}
+
+      Items:
+      ${itemsListText}
+
+      Log in to your admin panel to view shipping details.
+      `.trim(),
+      htmlContent: `
+        <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #E5E7EB; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
+
+          <div style="background-color: #1A2D50; padding: 24px 32px; border-bottom: 4px solid #10B981;">
+            <h2 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">
+              🛍️ New Order Received
+            </h2>
+
+            <p style="color: #9CA3AF; margin: 8px 0 0 0; font-size: 14px;">
+              Action required: Ready for fulfillment
+            </p>
+          </div>
+
+          <div style="padding: 32px;">
+
+            <div style="background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 8px; padding: 20px; margin-bottom: 24px;">
+              <h3 style="margin: 0 0 16px 0; color: #111827; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">
+                Customer Details
+              </h3>
+
+              <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                <tr>
+                  <td style="padding: 4px 0; color: #6B7280; width: 60px;">
+                    Name:
+                  </td>
+                  <td style="padding: 4px 0; color: #111827; font-weight: 600;">
+                    ${shipping?.name || 'N/A'}
+                  </td>
+                </tr>
+
+                <tr>
+                  <td style="padding: 4px 0; color: #6B7280;">
+                    Email:
+                  </td>
+                  <td style="padding: 4px 0; color: #111827; font-weight: 500;">
+                    <a
+                      href="mailto:${shipping?.email || ''}"
+                      style="color: #2563EB; text-decoration: none;"
+                    >
+                      ${shipping?.email || 'N/A'}
+                    </a>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td style="padding: 4px 0; color: #6B7280;">
+                    Phone:
+                  </td>
+                  <td style="padding: 4px 0; color: #111827; font-weight: 500;">
+                    ${shipping?.phone || 'N/A'}
+                  </td>
+                </tr>
+              </table>
+            </div>
+
+            <h3 style="margin: 0 0 16px 0; color: #111827; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">
+              Order Summary
+            </h3>
+
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+              ${items
+                .map(item => `
+                  <tr>
+                    <td style="padding: 12px 0; border-bottom: 1px solid #E5E7EB; color: #374151; font-size: 14px;">
+                      <span style="color: #9CA3AF; font-weight: 600; margin-right: 8px;">
+                        ${item.quantity}x
+                      </span>
+                      ${item.name}
+                    </td>
+                  </tr>
+                `)
+                .join('')}
+
+              <tr>
+                <td style="padding: 16px 0 0 0; font-size: 18px; color: #111827; font-weight: 700; text-align: right;">
+                  Total:
+                  <span style="color: #10B981;">
+                    ₹${amount}
+                  </span>
+                </td>
+              </tr>
+            </table>
+
+            <div style="text-align: center; margin-top: 32px;">
+              <a
+                href="https://pahariknits.com/admin"
+                style="display: inline-block; background-color: #B8892E; color: #ffffff; padding: 14px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px; letter-spacing: 0.5px;"
+              >
+                View in Admin Dashboard
+              </a>
+            </div>
+
+          </div>
+        </div>
+      `,
+    })
+
+    console.log(`Admin alert sent to ${adminEmail}`)
+  } catch (error) {
+    console.error(
+      'Failed to send admin order alert:',
+      error
+    )
+  }
+}
+
 // PUBLIC — POST /api/verify-payment
-//
-// PRESERVED Razorpay HMAC verification.
-// ADDED: persists verified order to Neon via Prisma.
-// ADDED: Decrements product maxQuantity and toggles inStock if it hits 0.
-// ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/verify-payment', async (req, res) => {
   try {
     const {
       razorpay_order_id,
       razorpay_payment_id,
       razorpay_signature,
-      amount,
       items,
       shipping,
     } = req.body
 
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return res.status(400).json({ success: false, error: 'Missing verification fields.' })
+      return res.status(400).json({ 
+        success: false, 
+        error: 'Missing verification fields.' 
+      })
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Order must contain at least one item.',
+      })
     }
 
-    // ── HMAC verification (PRESERVED) ────────────────────────────────────
-    const generated = crypto
+    // HMAC verification ── Verify the payment signature returned by Razorpay
+    const expectedSignature = crypto
       .createHmac('sha256', RAZORPAY_KEY_SECRET)
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest('hex')
 
-    const genBuf = Buffer.from(generated, 'hex')
-    const sigBuf = Buffer.from(razorpay_signature, 'hex')
-    const sigMatch = genBuf.length === sigBuf.length && crypto.timingSafeEqual(genBuf, sigBuf)
+    const expectedBuffer = Buffer.from(expectedSignature, 'hex')
+    const receivedBuffer = Buffer.from(razorpay_signature, 'hex')
+    const signatureMatches = 
+      expectedBuffer.length === receivedBuffer.length && 
+      crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
 
-    if (!sigMatch) {
-      console.warn(`⚠️  Signature mismatch for order ${razorpay_order_id}`)
-      return res.status(400).json({ success: false, error: 'Payment signature verification failed.' })
+    if (!signatureMatches) {
+      console.warn(
+        `Payment signature mismatch for order ${razorpay_order_id}`
+      )
+      return res.status(400).json({ 
+        success: false, 
+        error: 'Payment signature verification failed.' 
+      })
     }
 
-    console.log(`✅  Payment verified: ${razorpay_payment_id}`)
+    // Fetch the Razorpay order so the server knows the amount that was actually ordered.
+    const razorpayOrder = await razorpay.orders.fetch(razorpay_order_id)
 
-    // ── Persist order to Neon ─────────────────────────────────────────────
-    // Only runs after signature is confirmed — payment is genuine.
-    if (amount && Array.isArray(items) && items.length > 0) {
-      try {
-        await prisma.order.create({
-          data: {
-            razorpayOrderId: razorpay_order_id,
-            razorpayPaymentId: razorpay_payment_id,
-            amountINR: Math.round(amount),
-            status: 'PAID',
+    const productIds = items.map(item => item.id)
 
-            // ── Shipping ──────────────────────────────
-            shippingName: shipping?.name || null,
-            shippingPhone: shipping?.phone || null,
-            shippingEmail: shipping?.email.toLowerCase() || null,
-            shippingStreet: shipping?.street || null,
-            shippingCity: shipping?.city || null,
-            shippingState: shipping?.state || null,
-            shippingPin: shipping?.pin || null,
+    const products = await prisma.product.findMany({
+      where: {
+        id: {
+          in: productIds,
+        },
+      },
+    })
 
-            items: {
-              create: items.map(item => ({
-                productId: item.id,
-                name: item.name,
-                price: item.price,
-                quantity: item.quantity,
-              })),
-            },
-          },
+    if (products.length !== productIds.length) {
+      return res.status(400).json({
+        success: false,
+        error: 'One or more products could not be found.',
+      })
+    }
+
+    const productsById = new Map(
+      products.map(product => [product.id, product])
+    )
+
+    let totalAmount = 0;
+
+    for (const item of items) {
+      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid item quantity.',
         })
-        console.log(`💾  Order saved to DB: ${razorpay_order_id}`)
-
-        // ── NEW: Update Product Inventory ─────────────────────────────────
-        for (const item of items) {
-          try {
-            // Find the current product in the database
-            const product = await prisma.product.findUnique({ where: { id: item.id } });
-            
-            // Only update if the product actually uses maxQuantity tracking
-            if (product && product.maxQuantity !== null) {
-              // Calculate new amount, ensuring it never drops below 0
-              const newQty = Math.max(0, product.maxQuantity - item.quantity);
-              
-              await prisma.product.update({
-                where: { id: item.id },
-                data: {
-                  maxQuantity: newQty,
-                  inStock: newQty > 0 // Automatically archives the product if it hits 0!
-                }
-              });
-              console.log(`📉  Inventory updated: ${product.name} (${product.maxQuantity} -> ${newQty})`);
-            }
-          } catch (invErr) {
-            console.error(`⚠️  Failed to update inventory for product ${item.id}:`, invErr);
-          }
-        }
-        // ──────────────────────────────────────────────────────────────────
-
-        // ── NEW: Send Order Confirmation Email ────────────────────────────
-        if (brevoClient && shipping?.email) {
-          try {
-            // Generate table rows for the items they bought
-            const itemsHtml = items.map(item =>
-              `<tr>
-                <td style="padding: 12px 8px; border-bottom: 1px solid #eee; color: #1A2D50;">${item.name} (x${item.quantity})</td>
-                <td style="padding: 12px 8px; border-bottom: 1px solid #eee; text-align: right; color: #1A2D50; font-weight: bold;">₹${item.price * item.quantity}</td>
-              </tr>`
-            ).join('');
-
-            await brevoClient.transactionalEmails.sendTransacEmail({
-              subject: `Order Confirmed: #${razorpay_payment_id.slice(-8).toUpperCase()}`,
-              htmlContent: `
-                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #E5E7EB; border-radius: 16px; overflow: hidden;">
-                  <div style="background-color: #1A2D50; padding: 30px 20px; text-align: center;">
-                    <h1 style="color: #FFFFFF; margin: 0; font-size: 24px; letter-spacing: 1px;">PahariKnits</h1>
-                    <p style="color: #B8892E; margin: 8px 0 0 0; font-size: 14px; text-transform: uppercase; letter-spacing: 2px; font-weight: bold;">Order Confirmed</p>
-                  </div>
-                  
-                  <div style="padding: 30px 20px; background-color: #FFFFFF;">
-                    <p style="font-size: 16px; color: #374151; line-height: 1.5; margin-top: 0;">Hi <strong>${shipping.name}</strong>,</p>
-                    <p style="font-size: 15px; color: #4B5563; line-height: 1.6;">Thank you for your purchase! We have received your order and are preparing it for shipment from the Himalayas. Here are your details:</p>
-                    
-                    <div style="background-color: #FBF9F6; padding: 20px; border-radius: 12px; margin: 25px 0; border: 1px solid #F3F4F6;">
-                      <p style="margin: 0 0 8px 0; font-size: 14px; color: #6B7280;"><strong>Order ID:</strong> <span style="font-family: monospace; color: #1A2D50;">${razorpay_order_id}</span></p>
-                      <p style="margin: 0; font-size: 14px; color: #6B7280;"><strong>Shipping To:</strong><br/>
-                      <span style="color: #1A2D50;">${shipping.street}<br/>
-                      ${shipping.city}, ${shipping.state} - ${shipping.pin}</span></p>
-                    </div>
-
-                    <h3 style="color: #1A2D50; font-size: 16px; margin-bottom: 12px; border-bottom: 2px solid #B8892E; padding-bottom: 8px; display: inline-block;">Order Summary</h3>
-                    <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px;">
-                      ${itemsHtml}
-                      <tr>
-                        <td style="padding: 16px 8px 8px 8px; font-weight: bold; text-align: right; color: #6B7280;">Total Paid:</td>
-                        <td style="padding: 16px 8px 8px 8px; font-weight: bold; text-align: right; color: #B8892E; font-size: 18px;">₹${amount}</td>
-                      </tr>
-                    </table>
-                  </div>
-
-                  <div style="background-color: #F9FAFB; padding: 20px; text-align: center; border-top: 1px solid #E5E7EB;">
-                    <p style="margin: 0; font-size: 12px; color: #9CA3AF;">If you have any questions or need to request a return, simply log in to your account or reply to this email.</p>
-                  </div>
-                </div>
-              `,
-              sender: {
-                name: 'PahariKnits',
-                email: process.env.EMAIL_USER || '',
-              },
-              to: [{ email: shipping.email.toLowerCase() }],
-
-            });
-            console.log(`📧  Order receipt sent to ${shipping.email}`);
-          } catch (emailErr) {
-            console.error('Failed to send order confirmation email:', emailErr);
-          }
-        }
-
-        // ── NEW: Admin "New Order" Alert ──────────────────────────────────
-        if (brevoClient) {
-          try {
-            const adminEmail = (process.env.EMAIL_USER || "").trim();
-
-            if (adminEmail) {
-              const itemsListText = items.map(i => `${i.quantity}x ${i.name}`).join('\n');
-
-              await brevoClient.transactionalEmails.sendTransacEmail({
-                sender: { 
-                  name: 'PahariKnits', // 👈 Changed back to exactly match the working customer receipt
-                  email: (process.env.EMAIL_USER || "").trim() 
-                },
-                to: [{ email: adminEmail }],
-                subject: `[New Order] ₹${amount} from ${shipping.name}`,
-                textContent: `You just received a new order!\n\nCustomer: ${shipping.name}\nEmail: ${shipping.email}\nPhone: ${shipping.phone}\nAmount: ₹${amount}\n\nItems:\n${itemsListText}\n\nLog in to your admin panel to view shipping details.`,
-                htmlContent: `
-                  <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #E5E7EB; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-                    
-                    <div style="background-color: #1A2D50; padding: 24px 32px; border-bottom: 4px solid #10B981;">
-                      <h2 style="color: #ffffff; margin: 0; font-size: 20px; font-weight: 600; letter-spacing: 0.5px;">
-                        🛍️ New Order Received
-                      </h2>
-                      <p style="color: #9CA3AF; margin: 8px 0 0 0; font-size: 14px;">
-                        Action required: Ready for fulfillment
-                      </p>
-                    </div>
-
-                    <div style="padding: 32px;">
-                      
-                      <div style="background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 8px; padding: 20px; margin-bottom: 24px;">
-                        <h3 style="margin: 0 0 16px 0; color: #111827; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">Customer Details</h3>
-                        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                          <tr>
-                            <td style="padding: 4px 0; color: #6B7280; width: 60px;">Name:</td>
-                            <td style="padding: 4px 0; color: #111827; font-weight: 600;">${shipping.name}</td>
-                          </tr>
-                          <tr>
-                            <td style="padding: 4px 0; color: #6B7280;">Email:</td>
-                            <td style="padding: 4px 0; color: #111827; font-weight: 500;">
-                              <a href="mailto:${shipping.email}" style="color: #2563EB; text-decoration: none;">${shipping.email}</a>
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="padding: 4px 0; color: #6B7280;">Phone:</td>
-                            <td style="padding: 4px 0; color: #111827; font-weight: 500;">${shipping.phone}</td>
-                          </tr>
-                        </table>
-                      </div>
-
-                      <h3 style="margin: 0 0 16px 0; color: #111827; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">Order Summary</h3>
-                      <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
-                        ${items.map(i => `
-                          <tr>
-                            <td style="padding: 12px 0; border-bottom: 1px solid #E5E7EB; color: #374151; font-size: 14px;">
-                              <span style="color: #9CA3AF; font-weight: 600; margin-right: 8px;">${i.quantity}x</span> ${i.name}
-                            </td>
-                          </tr>
-                        `).join('')}
-                        <tr>
-                          <td style="padding: 16px 0 0 0; font-size: 18px; color: #111827; font-weight: 700; text-align: right;">
-                            Total: <span style="color: #10B981;">₹${amount}</span>
-                          </td>
-                        </tr>
-                      </table>
-
-                      <div style="text-align: center; margin-top: 32px;">
-                        <a href="https://pahariknits.com/admin" style="display: inline-block; background-color: #B8892E; color: #ffffff; padding: 14px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px; letter-spacing: 0.5px;">
-                          View in Admin Dashboard
-                        </a>
-                      </div>
-                      
-                    </div>
-                  </div>
-                `
-              });
-              console.log(`🛎️  Admin alert sent to ${adminEmail}`);
-            }
-          } catch (adminErr) {
-            console.error('Failed to send admin order alert:', adminErr);
-          }
-        }
-      } catch (dbErr) {
-        console.error('DB order write failed (payment still valid):', dbErr.message)
       }
-    } else {
-      console.log("❌ DB Save Skipped! Missing data:", {
-        hasAmount: !!amount,
-        hasItems: !!items,
-        itemsLength: items?.length
-      });
+
+      const product = productsById.get(item.id)
+
+      if (!product.inStock) {
+        return res.status(400).json({
+          success: false,
+          error: `${product.name} is out of stock.`,
+        })
+      }
+
+      if (
+        product.maxQuantity !== null &&
+        item.quantity > product.maxQuantity
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: `${product.name} has a maximum quantity of ${product.maxQuantity}.`,
+        })
+      }
+
+      totalAmount += product.price * item.quantity
     }
 
-    res.status(200).json({
+    const orderItems = items.map(item => {
+      const product = productsById.get(item.id)
+
+      return {
+        productId: product.id,
+        name: product.name,
+        price: product.price,
+        quantity: item.quantity,
+      }
+    })
+
+    const razorpayAmountINR = razorpayOrder.amount / 100;
+
+    if (totalAmount !== razorpayAmountINR) {
+      console.warn(
+        `Payment amount mismatch for order ${razorpay_order_id}: ` +
+        `expected ₹${totalAmount}, received ₹${razorpayAmountINR}`
+      )
+
+      return res.status(400).json({
+        success: false,
+        error: 'Payment amount does not match the order.',
+      })
+    }
+
+    console.log(`Payment verified: ${razorpay_payment_id}`)
+
+    const normalizedEmail = shipping?.email?.trim().toLowerCase() || null;
+
+    await prisma.order.create({
+      data: {
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        amountINR: totalAmount,
+        status: 'PAID',
+
+        // ── Shipping ──────────────────────────────
+        shippingName: shipping?.name?.trim() || null,
+        shippingPhone: shipping?.phone?.trim() || null,
+        shippingEmail: normalizedEmail,
+        shippingStreet: shipping?.street?.trim() || null,
+        shippingCity: shipping?.city?.trim() || null,
+        shippingState: shipping?.state?.trim() || null,
+        shippingPin: shipping?.pin?.trim() || null,
+
+        items: {
+          create: orderItems,
+        },
+      },
+    })
+
+    console.log(`Order saved to DB: ${razorpay_order_id}`)
+
+    // Update the inventory
+    await updateInventory(items, productsById);
+
+    // Send Order Confirmation Email
+    await sendOrderConfirmationEmail({
+      paymentId: razorpay_payment_id,
+      orderId: razorpay_order_id,
+      amount: totalAmount,
+      items: orderItems,
+      shipping,
+    })
+
+    // Send ADMIN "NEW ORDER" ALERT
+    await sendAdminOrderAlert({
+      amount: totalAmount,
+      items: orderItems,
+      shipping,
+    })
+
+    return res.status(200).json({
       success: true,
       message: 'Payment verified.',
       payment_id: razorpay_payment_id,
       order_id: razorpay_order_id,
     })
-  } catch (err) {
-    console.error('verify-payment error:', err)
-    res.status(500).json({ success: false, error: 'Verification error. Contact support.' })
+  } catch (error) {
+    console.error('verify-payment error:', error)
+
+    return res.status(500).json({
+      success: false,
+      error: 'Verification error. Contact support.',
+    })
   }
 })
 

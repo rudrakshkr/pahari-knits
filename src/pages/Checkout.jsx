@@ -175,7 +175,7 @@ export default function Checkout() {
       return
     }
 
-    let orderData
+    let orderData;
 
     try {
       const res = await fetch('/api/create-order', {
@@ -184,7 +184,10 @@ export default function Checkout() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          amount: totalAmount,
+          items: items.map(({product, quantity}) => ({
+            id: product.id,
+            quantity,
+          })),
         }),
       })
 
@@ -193,11 +196,11 @@ export default function Checkout() {
         throw new Error(err.error || `Server error ${res.status}`)
       }
 
-      orderData = await res.json()
+      orderData = await res.json();
     } catch (err) {
       setPayError(`Order creation failed: ${err.message}`)
       setPayLoading(false)
-      return
+      return;
     }
 
     const options = {
@@ -250,15 +253,12 @@ export default function Checkout() {
               razorpay_order_id,
               razorpay_payment_id,
               razorpay_signature,
-              amount: totalAmount,
               shipping: {
                 ...shipping,
                 phone: `+91 ${shipping.phone}`,
               },
               items: items.map(({ product, quantity }) => ({
                 id: product.id,
-                name: product.name,
-                price: product.price,
                 quantity,
               })),
             }),

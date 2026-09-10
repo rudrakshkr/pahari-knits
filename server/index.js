@@ -111,7 +111,7 @@ const razorpay = new Razorpay({
 // }
 
 
-// --- BREVO CLIENT FOR EMAIL ---------------------------------------------------
+// --- BREVO CLIENT FOR EMAIL
 let brevoClient = null;
 if (process.env.BREVO_API_KEY) {
   try {
@@ -229,13 +229,38 @@ app.post('/api/create-order', async (req, res) => {
     const { items } = req.body
 
     if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'amount must be a positive number (INR)' 
+      return res.status(400).json({
+        success: false,
+        error: 'At least one item is required.',
       })
     }
 
-    const productIds = items.map(item => item.id);
+    const mergedItems = new Map()
+
+    for (const item of items) {
+      if (
+        typeof item.id !== 'string' ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity <= 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid item.',
+        })
+      }
+
+      mergedItems.set(
+        item.id,
+        (mergedItems.get(item.id) || 0) + item.quantity
+      )
+    }
+
+    const normalizedItems = Array.from(
+      mergedItems,
+      ([id, quantity]) => ({ id, quantity })
+    )
+
+    const productIds = normalizedItems.map(item => item.id)
 
     const products = await prisma.product.findMany({
       where: {
@@ -258,14 +283,7 @@ app.post('/api/create-order', async (req, res) => {
 
     let totalAmount = 0;
 
-    for (const item of items) {
-      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-        return res.status(400).json({
-          success: false,
-          error: 'Invalid quantity.',
-        })
-      }
-
+    for (const item of normalizedItems) {
       const product = productsById.get(item.id)
 
       if (!product.inStock) {
@@ -289,13 +307,13 @@ app.post('/api/create-order', async (req, res) => {
     }
 
     const order = await razorpay.orders.create({
-      amount: Math.round(amount * 100),   // paise
+      amount: Math.round(totalAmount * 100),   // paise
       currency: 'INR',
       receipt: `pk_order_${Date.now()}`,
       notes: { source: 'pahariknits-web' },
     })
 
-    console.log(`✅  Order created: ${order.id}  |  ₹${amount}`);
+    console.log(`✅  Order created: ${order.id}  |  ₹${totalAmount}`);
 
     res.status(201).json({
       success: true,
@@ -519,42 +537,6 @@ app.get('/api/orders', async (req, res) => {
   }
 });
 
-async function updateInventory(items, productsById) {
-  for (const item of items) {
-    const product = productsById.get(item.id)
-
-    if (product.maxQuantity === null) {
-      continue
-    }
-
-    const newQuantity = Math.max(
-      0,
-      product.maxQuantity - item.quantity
-    )
-
-    try {
-      await prisma.product.update({
-        where: {
-          id: product.id,
-        },
-        data: {
-          maxQuantity: newQuantity,
-          inStock: newQuantity > 0,
-        },
-      })
-
-      console.log(
-        `Inventory updated: ${product.name} ` +
-        `(${product.maxQuantity} → ${newQuantity})`
-      )
-    } catch (error) {
-      console.error(
-        `Failed to update inventory for product ${product.id}:`,
-        error
-      )
-    }
-  }
-}
 
 async function sendOrderConfirmationEmail({
   paymentId,
@@ -814,6 +796,47 @@ async function sendAdminOrderAlert({
   }
 }
 
+async function updateInventory(transaction, items, productsById) {
+  for (const item of items) {
+    const product = productsById.get(item.id)
+
+    if (product.maxQuantity === null) continue
+
+    const result = await transaction.product.updateMany({
+      where: {
+        id: product.id,
+        maxQuantity: {
+          gte: item.quantity,
+        },
+      },
+      data: {
+        maxQuantity: {
+          decrement: item.quantity,
+        },
+      },
+    })
+
+    if (result.count === 0) {
+      throw new Error(`Insufficient inventory for product ${product.id}.`)
+    }
+
+    await transaction.product.updateMany({
+      where: {
+        id: product.id,
+        maxQuantity: 0,
+      },
+      data: {
+        inStock: false,
+      },
+    })
+
+    console.log(
+      `Inventory updated: ${product.name} ` +
+      `(${product.maxQuantity} → ${product.maxQuantity - item.quantity})`
+    )
+  }
+}
+
 // PUBLIC — POST /api/verify-payment
 app.post('/api/verify-payment', async (req, res) => {
   try {
@@ -835,7 +858,7 @@ app.post('/api/verify-payment', async (req, res) => {
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({
         success: false,
-        error: 'Order must contain at least one item.',
+        error: 'At least one item is required.',
       })
     }
 
@@ -861,10 +884,54 @@ app.post('/api/verify-payment', async (req, res) => {
       })
     }
 
+    const existingOrder = await prisma.order.findUnique({
+      where: {
+        razorpayPaymentId: razorpay_payment_id
+      }
+    })
+
+    if (existingOrder) {
+      console.log(
+        `Payment already processed: ${razorpay_payment_id}`
+      )
+
+      return res.status(200).json({
+        success: true,
+        message: 'Payment already verified.',
+        payment_id: razorpay_payment_id,
+        order_id: existingOrder.razorpayOrderId,
+      })
+    }
+
     // Fetch the Razorpay order so the server knows the amount that was actually ordered.
     const razorpayOrder = await razorpay.orders.fetch(razorpay_order_id)
 
-    const productIds = items.map(item => item.id)
+    const mergedItems = new Map()
+
+    for (const item of items) {
+      if (
+        typeof item.id !== 'string' ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity <= 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid item.',
+        })
+      }
+
+      mergedItems.set(
+        item.id,
+        (mergedItems.get(item.id) || 0) + item.quantity
+      )
+    }
+
+    const normalizedItems = Array.from(
+      mergedItems,
+      ([id, quantity]) => ({ id, quantity })
+    )
+
+    const productIds = normalizedItems.map(item => item.id)
 
     const products = await prisma.product.findMany({
       where: {
@@ -887,7 +954,7 @@ app.post('/api/verify-payment', async (req, res) => {
 
     let totalAmount = 0;
 
-    for (const item of items) {
+    for (const item of normalizedItems) {
       if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
         return res.status(400).json({
           success: false,
@@ -917,7 +984,7 @@ app.post('/api/verify-payment', async (req, res) => {
       totalAmount += product.price * item.quantity
     }
 
-    const orderItems = items.map(item => {
+    const orderItems = normalizedItems.map(item => {
       const product = productsById.get(item.id)
 
       return {
@@ -946,32 +1013,32 @@ app.post('/api/verify-payment', async (req, res) => {
 
     const normalizedEmail = shipping?.email?.trim().toLowerCase() || null;
 
-    await prisma.order.create({
-      data: {
-        razorpayOrderId: razorpay_order_id,
-        razorpayPaymentId: razorpay_payment_id,
-        amountINR: totalAmount,
-        status: 'PAID',
+    await prisma.$transaction(async transaction => {
+      await transaction.order.create({
+        data: {
+          razorpayOrderId: razorpay_order_id,
+          razorpayPaymentId: razorpay_payment_id,
+          amountINR: totalAmount,
+          status: 'PAID',
 
-        // ── Shipping ──────────────────────────────
-        shippingName: shipping?.name?.trim() || null,
-        shippingPhone: shipping?.phone?.trim() || null,
-        shippingEmail: normalizedEmail,
-        shippingStreet: shipping?.street?.trim() || null,
-        shippingCity: shipping?.city?.trim() || null,
-        shippingState: shipping?.state?.trim() || null,
-        shippingPin: shipping?.pin?.trim() || null,
+          shippingName: shipping.name,
+          shippingPhone: shipping.phone,
+          shippingEmail: normalizedEmail,
+          shippingStreet: shipping.street,
+          shippingCity: shipping.city,
+          shippingState: shipping.state,
+          shippingPin: shipping.pin,
 
-        items: {
-          create: orderItems,
+          items: {
+            create: orderItems,
+          },
         },
-      },
+      })
+
+      await updateInventory(transaction, normalizedItems, productsById)
     })
 
     console.log(`Order saved to DB: ${razorpay_order_id}`)
-
-    // Update the inventory
-    await updateInventory(items, productsById);
 
     // Send Order Confirmation Email
     await sendOrderConfirmationEmail({
@@ -1021,7 +1088,6 @@ app.post('/api/contact', async (req, res) => {
 
     console.log(`📬  Contact form — ${name} <${email}> [${topic}]`)
 
-    // ── 1. SAVE TO DATABASE (This was missing!) ──────────────────────────
     await prisma.contactMessage.create({
       data: {
         name,
@@ -1030,7 +1096,6 @@ app.post('/api/contact', async (req, res) => {
         message
       }
     })
-    console.log(`💾  Contact message saved to database!`)
 
     // ── 2. Send email if SMTP is configured ──────────────────────────────
     if (brevoClient) {

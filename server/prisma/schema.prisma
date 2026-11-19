@@ -30,19 +30,23 @@ model Order {
   razorpayOrderId   String      @unique
   razorpayPaymentId String      @unique
   amountINR         Int
-  status            String      @default("paid")
+  status            String      @default("PAYMENT_VERIFIED")
+  refundStatus      String?
+  refundId          String?
+  refundError       String?
+
   items             OrderItem[]
   createdAt         DateTime    @default(now())
   deliveredAt       DateTime?
   returnRequest     Return?
 
-  shippingName   String?
-  shippingPhone  String?
-  shippingEmail  String?
-  shippingStreet String?
-  shippingCity   String?
-  shippingState  String?
-  shippingPin    String?
+  shippingName      String?
+  shippingPhone     String?
+  shippingEmail     String?
+  shippingStreet    String?
+  shippingCity      String?
+  shippingState     String?
+  shippingPin       String?
 }
 
 model OrderItem {

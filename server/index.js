@@ -537,6 +537,15 @@ app.get('/api/orders', async (req, res) => {
   }
 });
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 
 async function sendOrderConfirmationEmail({
   paymentId,
@@ -554,7 +563,7 @@ async function sendOrderConfirmationEmail({
       .map(item => `
         <tr>
           <td style="padding: 12px 8px; border-bottom: 1px solid #eee; color: #1A2D50;">
-            ${item.name} (x${item.quantity})
+            ${escapeHtml(item.name)} (x${item.quantity})
           </td>
           <td style="padding: 12px 8px; border-bottom: 1px solid #eee; text-align: right; color: #1A2D50; font-weight: bold;">
             ₹${item.price * item.quantity}
@@ -578,7 +587,7 @@ async function sendOrderConfirmationEmail({
 
           <div style="padding: 30px 20px; background-color: #FFFFFF;">
             <p style="font-size: 16px; color: #374151; line-height: 1.5; margin-top: 0;">
-              Hi <strong>${shipping.name}</strong>,
+              Hi <strong>${escapeHtml(shipping.name)}</strong>,
             </p>
 
             <p style="font-size: 15px; color: #4B5563; line-height: 1.6;">
@@ -589,15 +598,15 @@ async function sendOrderConfirmationEmail({
               <p style="margin: 0 0 8px 0; font-size: 14px; color: #6B7280;">
                 <strong>Order ID:</strong>
                 <span style="font-family: monospace; color: #1A2D50;">
-                  ${orderId}
+                  ${escapeHtml(orderId)}
                 </span>
               </p>
 
               <p style="margin: 0; font-size: 14px; color: #6B7280;">
                 <strong>Shipping To:</strong><br />
                 <span style="color: #1A2D50;">
-                  ${shipping.street}<br />
-                  ${shipping.city}, ${shipping.state} - ${shipping.pin}
+                  ${escapeHtml(shipping.street)}<br />
+                  ${escapeHtml(shipping.city)}, ${escapeHtml(shipping.state)} - ${escapeHtml(shipping.pin)}
                 </span>
               </p>
             </div>
@@ -639,10 +648,7 @@ async function sendOrderConfirmationEmail({
 
     console.log(`Order receipt sent to ${shipping.email}`)
   } catch (error) {
-    console.error(
-      'Failed to send order confirmation email:',
-      error
-    )
+    console.error('Failed to send order confirmation email:', error)
   }
 }
 
@@ -666,6 +672,10 @@ async function sendAdminOrderAlert({
       .map(item => `${item.quantity}x ${item.name}`)
       .join('\n')
 
+    const safeName = escapeHtml(shipping?.name || 'N/A')
+    const safeEmail = escapeHtml(shipping?.email || 'N/A')
+    const safePhone = escapeHtml(shipping?.phone || 'N/A')
+
     await brevoClient.transactionalEmails.sendTransacEmail({
       sender: {
         name: 'PahariKnits',
@@ -678,17 +688,17 @@ async function sendAdminOrderAlert({
       ],
       subject: `[New Order] ₹${amount} from ${shipping?.name || 'Customer'}`,
       textContent: `
-      You just received a new order!
+You just received a new order!
 
-      Customer: ${shipping?.name || 'N/A'}
-      Email: ${shipping?.email || 'N/A'}
-      Phone: ${shipping?.phone || 'N/A'}
-      Amount: ₹${amount}
+Customer: ${shipping?.name || 'N/A'}
+Email: ${shipping?.email || 'N/A'}
+Phone: ${shipping?.phone || 'N/A'}
+Amount: ₹${amount}
 
-      Items:
-      ${itemsListText}
+Items:
+${itemsListText}
 
-      Log in to your admin panel to view shipping details.
+Log in to your admin panel to view shipping details.
       `.trim(),
       htmlContent: `
         <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #E5E7EB; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
@@ -716,7 +726,7 @@ async function sendAdminOrderAlert({
                     Name:
                   </td>
                   <td style="padding: 4px 0; color: #111827; font-weight: 600;">
-                    ${shipping?.name || 'N/A'}
+                    ${safeName}
                   </td>
                 </tr>
 
@@ -726,10 +736,10 @@ async function sendAdminOrderAlert({
                   </td>
                   <td style="padding: 4px 0; color: #111827; font-weight: 500;">
                     <a
-                      href="mailto:${shipping?.email || ''}"
+                      href="mailto:${escapeHtml(shipping?.email || '')}"
                       style="color: #2563EB; text-decoration: none;"
                     >
-                      ${shipping?.email || 'N/A'}
+                      ${safeEmail}
                     </a>
                   </td>
                 </tr>
@@ -739,7 +749,7 @@ async function sendAdminOrderAlert({
                     Phone:
                   </td>
                   <td style="padding: 4px 0; color: #111827; font-weight: 500;">
-                    ${shipping?.phone || 'N/A'}
+                    ${safePhone}
                   </td>
                 </tr>
               </table>
@@ -757,7 +767,7 @@ async function sendAdminOrderAlert({
                       <span style="color: #9CA3AF; font-weight: 600; margin-right: 8px;">
                         ${item.quantity}x
                       </span>
-                      ${item.name}
+                      ${escapeHtml(item.name)}
                     </td>
                   </tr>
                 `)
@@ -789,51 +799,201 @@ async function sendAdminOrderAlert({
 
     console.log(`Admin alert sent to ${adminEmail}`)
   } catch (error) {
-    console.error(
-      'Failed to send admin order alert:',
-      error
+    console.error('Failed to send admin order alert:', error)
+  }
+}
+
+function buildExistingOrderResponse(existingOrder) {
+  const refundStatus = existingOrder.refundStatus?.toUpperCase()
+
+  let outcome
+  let message
+
+  if (refundStatus === 'PROCESSED') {
+    outcome = 'REFUNDED'
+    message = 'This payment has already been refunded.'
+  } else if (refundStatus === 'PENDING') {
+    outcome = 'REFUND_PENDING'
+    message = 'The refund is still being processed.'
+  } else if (refundStatus === 'FAILED') {
+    outcome = 'REFUND_FAILED'
+    message = 'The refund attempt failed and requires attention.'
+  } else if (existingOrder.status === 'PAID') {
+    outcome = 'ORDER_CONFIRMED'
+    message = 'Payment and order were already processed.'
+  } else {
+    outcome = 'PAYMENT_REQUIRES_REVIEW'
+    message = 'Payment is recorded, but the order requires review.'
+  }
+
+  const isConfirmed = outcome === 'ORDER_CONFIRMED'
+  const statusCode =
+    outcome === 'REFUND_PENDING' || outcome === 'PAYMENT_REQUIRES_REVIEW'
+      ? 202
+      : 200
+
+  return {
+    statusCode,
+    body: {
+      success: isConfirmed,
+      outcome,
+      message,
+      ...(isConfirmed ? {} : { error: message }),
+      payment_id: existingOrder.razorpayPaymentId,
+      order_id: existingOrder.razorpayOrderId,
+      order_status: existingOrder.status,
+      refund_status: existingOrder.refundStatus,
+    },
+  }
+}
+
+async function requestFullRefund(paymentId, razorpayOrderId) {
+  const idempotencyKey = `pahariknits-refund-${razorpayOrderId}`
+
+  const credentials = Buffer.from(
+    `${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`
+  ).toString('base64')
+
+  const response = await fetch(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${credentials}`,
+        'Content-Type': 'application/json',
+        'X-Refund-Idempotency': idempotencyKey,
+      },
+      body: JSON.stringify({}),
+    }
+  )
+
+  const rawBody = await response.text()
+  let refund = null
+  try {
+    refund = rawBody ? JSON.parse(rawBody) : null
+  } catch {
+    refund = null
+  }
+
+  if (!response.ok) {
+    const error = new Error(
+      refund?.error?.description || `Razorpay refund failed (HTTP ${response.status}).`
     )
+    error.status = response.status
+    error.details = refund || rawBody
+    throw error
+  }
+
+  return refund || {}
+}
+
+async function processFullRefund(orderId, paymentId, razorpayOrderId) {
+  await prisma.order.update({
+    where: { id: orderId },
+    data: {
+      refundStatus: 'PENDING',
+      refundError: null,
+    },
+  })
+
+  let refund
+
+  try {
+    refund = await requestFullRefund(paymentId, razorpayOrderId)
+  } catch (error) {
+    console.error(`Refund request failed for order ${razorpayOrderId}:`, error)
+    const refundError = error.message || 'Unable to confirm refund status.'
+
+    await prisma.order.update({
+      where: { id: orderId },
+      data: {
+        refundStatus: 'PENDING',
+        refundError,
+      },
+    })
+
+    return {
+      refundStatus: 'PENDING',
+      refundId: null,
+      refundError,
+    }
+  }
+
+  const refundStatusMap = {
+    pending: 'PENDING',
+    processed: 'PROCESSED',
+    failed: 'FAILED',
+  }
+
+  const refundStatus = refundStatusMap[refund.status] || 'PENDING'
+  const refundError =
+    refundStatus === 'FAILED'
+      ? 'Razorpay reported that the refund failed.'
+      : !refundStatusMap[refund.status]
+        ? `Unexpected refund status: ${refund.status}`
+        : null
+
+  await prisma.order.update({
+    where: { id: orderId },
+    data: {
+      ...(refundStatus === 'PROCESSED' ? { status: 'REFUNDED' } : {}),
+      refundStatus,
+      refundId: refund.id || null,
+      refundError,
+    },
+  })
+
+  return {
+    refundStatus,
+    refundId: refund.id || null,
+    refundError,
   }
 }
 
 async function updateInventory(transaction, items, productsById) {
-  for (const item of items) {
+  // Sort by product ID to enforce consistent lock order and avoid deadlocks.
+  const sortedItems = [...items].sort((a, b) => a.id.localeCompare(b.id))
+
+  for (const item of sortedItems) {
     const product = productsById.get(item.id)
 
-    if (product.maxQuantity === null) continue
-
-    const result = await transaction.product.updateMany({
-      where: {
-        id: product.id,
-        maxQuantity: {
-          gte: item.quantity,
-        },
-      },
-      data: {
-        maxQuantity: {
-          decrement: item.quantity,
-        },
-      },
-    })
-
-    if (result.count === 0) {
-      throw new Error(`Insufficient inventory for product ${product.id}.`)
+    const inventoryWhere = {
+      id: product.id,
+      inStock: true,
+      ...(product.maxQuantity === null
+        ? { maxQuantity: null }
+        : { maxQuantity: { gte: item.quantity } }),
     }
 
-    await transaction.product.updateMany({
-      where: {
-        id: product.id,
-        maxQuantity: 0,
-      },
-      data: {
-        inStock: false,
-      },
+    const inventoryData =
+      product.maxQuantity === null
+        ? { inStock: true }
+        : { maxQuantity: { decrement: item.quantity } }
+
+    const result = await transaction.product.updateMany({
+      where: inventoryWhere,
+      data: inventoryData,
     })
 
-    console.log(
-      `Inventory updated: ${product.name} ` +
-      `(${product.maxQuantity} → ${product.maxQuantity - item.quantity})`
-    )
+    if (result.count !== 1) {
+      const error = new Error(
+        `Product ${product.id} is no longer available in the requested quantity.`
+      )
+      error.code = 'INVENTORY_UNAVAILABLE'
+      throw error
+    }
+
+    if (product.maxQuantity !== null) {
+      await transaction.product.updateMany({
+        where: {
+          id: product.id,
+          maxQuantity: 0,
+          inStock: true,
+        },
+        data: { inStock: false },
+      })
+      console.log(`Inventory updated: ${product.name} (-${item.quantity})`)
+    }
   }
 }
 
@@ -848,12 +1008,16 @@ app.post('/api/verify-payment', async (req, res) => {
       shipping,
     } = req.body
 
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'Missing verification fields.' 
+    if (
+      typeof razorpay_order_id !== 'string' || !razorpay_order_id.trim() ||
+      typeof razorpay_payment_id !== 'string' || !razorpay_payment_id.trim() ||
+      typeof razorpay_signature !== 'string' || !/^[a-f0-9]{64}$/i.test(razorpay_signature)
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'Missing or invalid verification fields.',
       })
-    };
+    }
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({
@@ -862,7 +1026,7 @@ app.post('/api/verify-payment', async (req, res) => {
       })
     }
 
-    // HMAC verification ── Verify the payment signature returned by Razorpay
+    // 1. Verify Razorpay HMAC signature
     const expectedSignature = crypto
       .createHmac('sha256', RAZORPAY_KEY_SECRET)
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
@@ -870,201 +1034,257 @@ app.post('/api/verify-payment', async (req, res) => {
 
     const expectedBuffer = Buffer.from(expectedSignature, 'hex')
     const receivedBuffer = Buffer.from(razorpay_signature, 'hex')
-    const signatureMatches = 
-      expectedBuffer.length === receivedBuffer.length && 
-      crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
 
-    if (!signatureMatches) {
-      console.warn(
-        `Payment signature mismatch for order ${razorpay_order_id}`
-      )
-      return res.status(400).json({ 
-        success: false, 
-        error: 'Payment signature verification failed.' 
+    if (!crypto.timingSafeEqual(expectedBuffer, receivedBuffer)) {
+      console.warn(`Payment signature mismatch for order ${razorpay_order_id}`)
+      return res.status(400).json({
+        success: false,
+        error: 'Payment signature verification failed.',
       })
     }
 
-    const existingOrder = await prisma.order.findUnique({
+    // 2. Idempotency check (matches either payment ID or order ID)
+    const existingOrder = await prisma.order.findFirst({
       where: {
-        razorpayPaymentId: razorpay_payment_id
-      }
+        OR: [
+          { razorpayPaymentId: razorpay_payment_id },
+          { razorpayOrderId: razorpay_order_id },
+        ],
+      },
     })
 
     if (existingOrder) {
-      console.log(
-        `Payment already processed: ${razorpay_payment_id}`
-      )
+      console.log(`Payment already processed: ${razorpay_payment_id}`)
+      const { statusCode, body } = buildExistingOrderResponse(existingOrder)
+      return res.status(statusCode).json(body)
+    }
 
-      return res.status(200).json({
-        success: true,
-        message: 'Payment already verified.',
-        payment_id: razorpay_payment_id,
-        order_id: existingOrder.razorpayOrderId,
+    // 3. Fetch authoritative order + payment state from Razorpay in parallel
+    const [razorpayOrder, razorpayPayment] = await Promise.all([
+      razorpay.orders.fetch(razorpay_order_id),
+      razorpay.payments.fetch(razorpay_payment_id),
+    ])
+
+    if (razorpayPayment.order_id !== razorpay_order_id) {
+      return res.status(400).json({
+        success: false,
+        error: 'Payment does not belong to this order.',
       })
     }
 
-    // Fetch the Razorpay order so the server knows the amount that was actually ordered.
-    const razorpayOrder = await razorpay.orders.fetch(razorpay_order_id)
+    if (razorpayPayment.currency !== 'INR' || razorpayOrder.currency !== 'INR') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid payment currency.',
+      })
+    }
 
+    // Do NOT create a DB order if payment hasn't been captured yet.
+    if (razorpayPayment.status !== 'captured') {
+      console.log(`Payment not captured yet: ${razorpay_payment_id} (${razorpayPayment.status})`)
+      return res.status(409).json({
+        success: false,
+        payment_status: razorpayPayment.status,
+        error: 'Payment has not been captured yet. Please retry shortly.',
+      })
+    }
+
+    // 4. Normalize shipping safely (never throw after funds are captured)
+    const safeShipping = shipping && typeof shipping === 'object' ? shipping : {}
+    const shippingData = {
+      shippingName: typeof safeShipping.name === 'string' ? safeShipping.name.trim() || null : null,
+      shippingPhone: typeof safeShipping.phone === 'string' ? safeShipping.phone.trim() || null : null,
+      shippingEmail: typeof safeShipping.email === 'string' ? safeShipping.email.trim().toLowerCase() || null : null,
+      shippingStreet: typeof safeShipping.street === 'string' ? safeShipping.street.trim() || null : null,
+      shippingCity: typeof safeShipping.city === 'string' ? safeShipping.city.trim() || null : null,
+      shippingState: typeof safeShipping.state === 'string' ? safeShipping.state.trim() || null : null,
+      shippingPin: typeof safeShipping.pin === 'string' ? safeShipping.pin.trim() || null : null,
+    }
+
+    // 5. Merge and validate items
     const mergedItems = new Map()
-
     for (const item of items) {
       if (
+        !item ||
         typeof item.id !== 'string' ||
         !Number.isInteger(item.quantity) ||
         item.quantity <= 0
       ) {
         return res.status(400).json({
           success: false,
-          error: 'Invalid item.',
+          error: 'Invalid item in order.',
         })
       }
-
-      mergedItems.set(
-        item.id,
-        (mergedItems.get(item.id) || 0) + item.quantity
-      )
+      mergedItems.set(item.id, (mergedItems.get(item.id) || 0) + item.quantity)
     }
 
-    const normalizedItems = Array.from(
-      mergedItems,
-      ([id, quantity]) => ({ id, quantity })
-    )
-
+    const normalizedItems = Array.from(mergedItems, ([id, quantity]) => ({ id, quantity }))
     const productIds = normalizedItems.map(item => item.id)
 
     const products = await prisma.product.findMany({
-      where: {
-        id: {
-          in: productIds,
-        },
-      },
+      where: { id: { in: productIds } },
     })
 
-    if (products.length !== productIds.length) {
-      return res.status(400).json({
-        success: false,
-        error: 'One or more products could not be found.',
-      })
-    }
+    const productsById = new Map(products.map(p => [p.id, p]))
+    const allProductsExist = products.length === productIds.length
 
-    const productsById = new Map(
-      products.map(product => [product.id, product])
-    )
+    let totalAmountINR = 0
+    const orderItems = []
 
-    let totalAmount = 0;
-
-    for (const item of normalizedItems) {
-      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-        return res.status(400).json({
-          success: false,
-          error: 'Invalid item quantity.',
+    if (allProductsExist) {
+      for (const item of normalizedItems) {
+        const product = productsById.get(item.id)
+        totalAmountINR += product.price * item.quantity
+        orderItems.push({
+          productId: product.id,
+          name: product.name,
+          price: product.price,
+          quantity: item.quantity,
         })
       }
-
-      const product = productsById.get(item.id)
-
-      if (!product.inStock) {
-        return res.status(400).json({
-          success: false,
-          error: `${product.name} is out of stock.`,
-        })
-      }
-
-      if (
-        product.maxQuantity !== null &&
-        item.quantity > product.maxQuantity
-      ) {
-        return res.status(400).json({
-          success: false,
-          error: `${product.name} has a maximum quantity of ${product.maxQuantity}.`,
-        })
-      }
-
-      totalAmount += product.price * item.quantity
     }
 
-    const orderItems = normalizedItems.map(item => {
-      const product = productsById.get(item.id)
+    const expectedPaise = Math.round(totalAmountINR * 100)
+    const amountMatches =
+      allProductsExist &&
+      razorpayPayment.amount === razorpayOrder.amount &&
+      expectedPaise === razorpayPayment.amount
 
-      return {
-        productId: product.id,
-        name: product.name,
-        price: product.price,
-        quantity: item.quantity,
-      }
-    })
-
-    const razorpayAmountINR = razorpayOrder.amount / 100;
-
-    if (totalAmount !== razorpayAmountINR) {
-      console.warn(
-        `Payment amount mismatch for order ${razorpay_order_id}: ` +
-        `expected ₹${totalAmount}, received ₹${razorpayAmountINR}`
-      )
-
-      return res.status(400).json({
-        success: false,
-        error: 'Payment amount does not match the order.',
-      })
-    }
-
-    console.log(`Payment verified: ${razorpay_payment_id}`)
-
-    const normalizedEmail = shipping?.email?.trim().toLowerCase() || null;
-
-    await prisma.$transaction(async transaction => {
-      await transaction.order.create({
+    // 6. Record the captured payment (handle concurrent P2002 race cleanly)
+    let savedOrder
+    try {
+      savedOrder = await prisma.order.create({
         data: {
           razorpayOrderId: razorpay_order_id,
           razorpayPaymentId: razorpay_payment_id,
-          amountINR: totalAmount,
-          status: 'PAID',
-
-          shippingName: shipping.name,
-          shippingPhone: shipping.phone,
-          shippingEmail: normalizedEmail,
-          shippingStreet: shipping.street,
-          shippingCity: shipping.city,
-          shippingState: shipping.state,
-          shippingPin: shipping.pin,
-
-          items: {
-            create: orderItems,
-          },
+          amountINR: Math.round(razorpayPayment.amount / 100),
+          status: amountMatches ? 'PAYMENT_VERIFIED' : 'PAYMENT_REQUIRES_REVIEW',
+          ...shippingData,
+          ...(amountMatches ? { items: { create: orderItems } } : {}),
         },
       })
+    } catch (err) {
+      if (err.code === 'P2002') {
+        const raceOrder = await prisma.order.findFirst({
+          where: {
+            OR: [
+              { razorpayPaymentId: razorpay_payment_id },
+              { razorpayOrderId: razorpay_order_id },
+            ],
+          },
+        })
+        if (raceOrder) {
+          const { statusCode, body } = buildExistingOrderResponse(raceOrder)
+          return res.status(statusCode).json(body)
+        }
+      }
+      throw err
+    }
 
-      await updateInventory(transaction, normalizedItems, productsById)
-    })
+    // Payment was captured, but items/prices didn't match — preserved in DB for review.
+    if (!amountMatches) {
+      console.warn(
+        `Captured payment ${razorpay_payment_id} requires review: ` +
+        `computed ${expectedPaise} paise, order ${razorpayOrder.amount}, paid ${razorpayPayment.amount}`
+      )
+      return res.status(202).json({
+        success: false,
+        outcome: 'PAYMENT_REQUIRES_REVIEW',
+        error: 'Payment was captured, but order details require manual review. Please contact support.',
+        payment_id: razorpay_payment_id,
+        order_id: razorpay_order_id,
+      })
+    }
 
-    console.log(`Order saved to DB: ${razorpay_order_id}`)
+    // 7. Atomically decrement inventory and mark order PAID
+    try {
+      await prisma.$transaction(async transaction => {
+        await updateInventory(transaction, normalizedItems, productsById)
 
-    // Send Order Confirmation Email
-    await sendOrderConfirmationEmail({
-      paymentId: razorpay_payment_id,
-      orderId: razorpay_order_id,
-      amount: totalAmount,
-      items: orderItems,
-      shipping,
-    })
+        await transaction.order.update({
+          where: { id: savedOrder.id },
+          data: { status: 'PAID' },
+        })
+      })
+    } catch (error) {
+      if (error.code !== 'INVENTORY_UNAVAILABLE') {
+        throw error
+      }
 
-    // Send ADMIN "NEW ORDER" ALERT
-    await sendAdminOrderAlert({
-      amount: totalAmount,
-      items: orderItems,
-      shipping,
-    })
+      console.warn(`Inventory unavailable for order ${razorpay_order_id}. Starting refund.`)
+
+      const refundResult = await processFullRefund(
+        savedOrder.id,
+        razorpay_payment_id,
+        razorpay_order_id
+      )
+
+      const refundResponses = {
+        PROCESSED: {
+          outcome: 'REFUNDED',
+          message: 'Item went out of stock. Your payment has been automatically refunded.',
+        },
+        PENDING: {
+          outcome: 'REFUND_PENDING',
+          message: 'Item went out of stock. Your refund is being processed.',
+        },
+        FAILED: {
+          outcome: 'REFUND_FAILED',
+          message: 'Item went out of stock and automatic refund failed. Please contact support.',
+        },
+      }
+
+      const response = refundResponses[refundResult.refundStatus]
+
+      return res.status(refundResult.refundStatus === 'PENDING' ? 202 : 200).json({
+        success: false,
+        ...response,
+        error: response.message,
+        payment_id: razorpay_payment_id,
+        order_id: razorpay_order_id,
+        refund_id: refundResult.refundId,
+        refund_status: refundResult.refundStatus,
+      })
+    }
+
+    console.log(`Order confirmed & saved: ${razorpay_order_id}`)
+
+    // 8. Dispatch emails without blocking the checkout response
+    void Promise.allSettled([
+      sendOrderConfirmationEmail({
+        paymentId: razorpay_payment_id,
+        orderId: razorpay_order_id,
+        amount: totalAmountINR,
+        items: orderItems,
+        shipping: {
+          name: shippingData.shippingName || 'Customer',
+          email: shippingData.shippingEmail,
+          street: shippingData.shippingStreet || '',
+          city: shippingData.shippingCity || '',
+          state: shippingData.shippingState || '',
+          pin: shippingData.shippingPin || '',
+        },
+      }),
+      sendAdminOrderAlert({
+        amount: totalAmountINR,
+        items: orderItems,
+        shipping: {
+          name: shippingData.shippingName,
+          email: shippingData.shippingEmail,
+          phone: shippingData.shippingPhone,
+        },
+      }),
+    ])
 
     return res.status(200).json({
       success: true,
+      outcome: 'ORDER_CONFIRMED',
       message: 'Payment verified.',
       payment_id: razorpay_payment_id,
       order_id: razorpay_order_id,
     })
   } catch (error) {
     console.error('verify-payment error:', error)
-
     return res.status(500).json({
       success: false,
       error: 'Verification error. Contact support.',

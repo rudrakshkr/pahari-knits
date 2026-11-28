@@ -3,26 +3,31 @@ import Cookies from 'js-cookie'
 
 const AuthContext = createContext(null)
 
-// Admin JWT Expiry Check
-function isTokenExpired(token) {
+function decodeJwtPayload(token) {
   try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    return payload.exp * 1000 < Date.now()
+    const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    return JSON.parse(atob(base64))
   } catch {
-    return true
+    return null
   }
 }
 
+function isTokenExpired(token) {
+  const payload = decodeJwtPayload(token)
+  if (!payload?.exp) return true
+  return payload.exp * 1000 < Date.now()
+}
+
 const ADMIN_STORAGE_KEY = 'pk_admin_token'
+const CUSTOMER_STORAGE_KEY = 'pk_customer_token'
 
 export function AuthProvider({ children }) {
   // ADMIN STATE
   const [token, setToken] = useState(() => {
-    const stored = localStorage.getItem(ADMIN_STORAGE_KEY);
-    if (stored && !isTokenExpired(stored)) return stored;
-
-    localStorage.removeItem(ADMIN_STORAGE_KEY);
-    return null;
+    const stored = localStorage.getItem(ADMIN_STORAGE_KEY)
+    if (stored && !isTokenExpired(stored)) return stored
+    localStorage.removeItem(ADMIN_STORAGE_KEY)
+    return null
   })
 
   const adminLogin = useCallback((newToken) => {
@@ -35,32 +40,36 @@ export function AuthProvider({ children }) {
     setToken(null)
   }, [])
 
-  const isAdmin = Boolean(token && !isTokenExpired(token));
+  const isAdmin = Boolean(token && !isTokenExpired(token))
 
   // CUSTOMER STATE
-  const [customerEmail, setCustomerEmail] = useState(() => {
-    return Cookies.get('customerEmail') || null
+  const [customerToken, setCustomerToken] = useState(() => {
+    Cookies.remove('customerEmail') // clean up old unsigned cookie
+    const stored = localStorage.getItem(CUSTOMER_STORAGE_KEY)
+    if (stored && !isTokenExpired(stored)) return stored
+    localStorage.removeItem(CUSTOMER_STORAGE_KEY)
+    return null
   })
 
-  const customerLogin = useCallback((email) => {
-    Cookies.set('customerEmail', email, { expires: 30 })
-    setCustomerEmail(email)
+  const customerLogin = useCallback((newToken) => {
+    localStorage.setItem(CUSTOMER_STORAGE_KEY, newToken)
+    setCustomerToken(newToken)
   }, [])
 
   const customerLogout = useCallback(() => {
+    localStorage.removeItem(CUSTOMER_STORAGE_KEY)
     Cookies.remove('customerEmail')
-    setCustomerEmail(null)
+    setCustomerToken(null)
   }, [])
 
-  const isCustomer = Boolean(customerEmail)
+  const validCustomer = Boolean(customerToken && !isTokenExpired(customerToken))
+  const customerEmail = validCustomer ? decodeJwtPayload(customerToken)?.email ?? null : null
+  const isCustomer = Boolean(validCustomer && customerEmail)
 
   return (
     <AuthContext.Provider value={{
-      // Admin API
       token, isAdmin, login: adminLogin, logout: adminLogout,
-      
-      // Customer API
-      customerEmail, isCustomer, customerLogin, customerLogout
+      customerToken, customerEmail, isCustomer, customerLogin, customerLogout,
     }}>
       {children}
     </AuthContext.Provider>

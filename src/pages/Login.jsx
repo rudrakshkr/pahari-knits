@@ -62,8 +62,8 @@ export default function Login() {
       });
       const data = await res.json();
       
-      if (data.success) {
-        customerLogin(email);
+      if (data.success && data.token) {
+        customerLogin(data.token);
         navigate(from, { replace: true });
       } else {
         setError(data.error || 'Invalid or expired OTP.');

@@ -10,7 +10,7 @@ const fmtDate = (isoString) => new Date(isoString).toLocaleDateString('en-IN', {
 });
 
 export default function Account() {
-  const { customerEmail, isCustomer, customerLogout } = useAuth();
+  const { customerToken, customerEmail, isCustomer, customerLogout } = useAuth();
   const navigate = useNavigate();
 
   const [orders, setOrders] = useState([]);
@@ -29,14 +29,23 @@ export default function Account() {
 
   // ── Fetch Orders ────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!isCustomer) {
+    if (!isCustomer || !customerToken) {
       setLoading(false);
       return;
     }
 
     const fetchOrders = async () => {
       try {
-        const response = await fetch(`/api/orders?email=${encodeURIComponent(customerEmail)}`);
+        const response = await fetch('/api/orders', {
+          headers: { Authorization: `Bearer ${customerToken}` },
+        });
+
+        if (response.status === 401) {
+          customerLogout();
+          navigate('/login', { replace: true });
+          return;
+        }
+
         const data = await response.json();
 
         if (response.ok && data.success) {
@@ -59,7 +68,7 @@ export default function Account() {
     };
 
     fetchOrders();
-  }, [customerEmail, isCustomer]);
+  }, [customerToken, isCustomer, customerLogout, navigate]);
 
   // ── Handlers ────────────────────────────────────────────────────────────────
   const openReturnModal = (order) => {
@@ -102,13 +111,22 @@ export default function Account() {
     try {
       const response = await fetch('/api/returns', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerToken}`,
+        },
         body: JSON.stringify({
           orderId: returnModal.order.id,
           reason: returnModal.reason,
-          items: returnModal.selectedItems
+          items: returnModal.selectedItems,
         }),
       });
+
+      if (response.status === 401) {
+        customerLogout();
+        navigate('/login', { replace: true });
+        return;
+      }
 
       const data = await response.json();
 
@@ -116,7 +134,7 @@ export default function Account() {
         setOrders(prevOrders =>
           prevOrders.map(order =>
             order.id === returnModal.order.id
-              ? { ...order, returnRequest: { receivedAt: null, items: returnModal.selectedItems } }
+              ? { ...order, returnRequest: data.return }
               : order
           )
         );

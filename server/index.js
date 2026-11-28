@@ -159,12 +159,37 @@ function requireAdmin(req, res, next) {
   const token = authHeader.slice(7)
   try {
     const payload = jwt.verify(token, JWT_SECRET)
-    req.admin = payload   // { username, role, iat, exp }
+    if (payload.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Admin access required.' })
+    }
+    req.admin = payload
     next()
   } catch (err) {
     const msg = err.name === 'TokenExpiredError'
       ? 'Session expired. Please log in again.'
       : 'Invalid token.'
+    return res.status(401).json({ success: false, error: msg })
+  }
+}
+
+function requireCustomer(req, res, next) {
+  const authHeader = req.headers['authorization']
+  if (!authHeader?.startsWith('Bearer ')) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' })
+  }
+
+  const token = authHeader.slice(7)
+  try {
+    const payload = jwt.verify(token, JWT_SECRET)
+    if (payload.role !== 'customer' || typeof payload.email !== 'string') {
+      return res.status(403).json({ success: false, error: 'Customer session required.' })
+    }
+    req.customer = { email: payload.email.trim().toLowerCase() }
+    next()
+  } catch (err) {
+    const msg = err.name === 'TokenExpiredError'
+      ? 'Session expired. Please log in again.'
+      : 'Invalid session token.'
     return res.status(401).json({ success: false, error: msg })
   }
 }
@@ -331,86 +356,77 @@ app.post('/api/create-order', async (req, res) => {
   }
 })
 
-// ══════════════════════════════════════════════════════════════════════════════
-// PUBLIC — POST /api/login
-//
-// Logs in user by standardizing the phone number and checking the orders table.
-// ══════════════════════════════════════════════════════════════════════════════
-app.post('/api/login', async (req, res) => {
-  try {
-    const { phoneNumber } = req.body;
-
-    if (!phoneNumber) {
-      return res.status(400).json({ success: false, error: 'Phone number is required.' });
-    }
-
-    // 1. Standardize the format to match the database exactly: "+91 XXXXXXXXXX"
-    const digitsOnly = phoneNumber.replace(/\D/g, ''); // Remove all non-numbers
-    const tenDigitNumber = digitsOnly.slice(-10);      // Grab just the last 10 digits
-    const dbFormattedPhone = `+91 ${tenDigitNumber}`;  // Add the exact prefix + space
-
-    // 2. Check if the phone number exists in the orders table
-    const order = await prisma.order.findFirst({
-      where: { shippingPhone: dbFormattedPhone },
-      include: { items: true },
-    });
-
-    if (!order) {
-      return res.status(401).json({ success: false, error: 'No orders found for this phone number.' });
-    }
-
-    // 3. If valid, return all orders associated with it
-    const orders = await prisma.order.findMany({
-      where: { shippingPhone: dbFormattedPhone },
-      include: { items: true },
-      orderBy: { createdAt: 'desc' } // Newest orders first
-    });
-
-    console.log(`✅  Login successful for: ${dbFormattedPhone}`);
-    res.json({ success: true, message: 'Login successful.', orders });
-
-  } catch (err) {
-    console.error('login error:', err);
-    res.status(500).json({ success: false, error: 'Login failed.' });
-  }
-});
-
 
 // ══════════════════════════════════════════════════════════════════════════════
 // PUBLIC — POST /api/returns
 // ══════════════════════════════════════════════════════════════════════════════
-app.post('/api/returns', async (req, res) => {
+app.post('/api/returns', requireCustomer, async (req, res) => {
   try {
-    const { orderId, reason, items } = req.body; // 👈 Now accepts 'items'
+    const { orderId, reason, items } = req.body
 
-    if (!orderId || !items || items.length === 0) {
-      return res.status(400).json({ success: false, error: 'Order ID and at least one item are required.' });
+    if (typeof orderId !== 'string' || !orderId.trim() || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, error: 'Order ID and at least one item are required.' })
     }
 
-    const existingReturn = await prisma.return.findFirst({
-      where: { orderId: orderId }
-    });
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, returnRequest: true },
+    })
 
-    if (existingReturn) {
-      return res.status(409).json({ success: false, error: 'Return already requested for this order.' });
+    if (!order || order.shippingEmail?.toLowerCase() !== req.customer.email) {
+      return res.status(404).json({ success: false, error: 'Order not found.' })
     }
+
+    if (!order.deliveredAt) {
+      return res.status(400).json({ success: false, error: 'Order must be delivered before requesting a return.' })
+    }
+
+    const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000
+    if (Date.now() - new Date(order.deliveredAt).getTime() > THREE_DAYS_MS) {
+      return res.status(400).json({ success: false, error: 'The 3-day return window has expired.' })
+    }
+
+    if (order.returnRequest) {
+      return res.status(409).json({ success: false, error: 'Return already requested for this order.' })
+    }
+
+    // Ensure every submitted item ID actually belongs to this order
+    const validItemIds = new Set(order.items.map(i => i.id))
+    const uniqueRequestedItems = [...new Set(items.filter(id => typeof id === 'string'))]
+
+    if (
+      uniqueRequestedItems.length === 0 ||
+      uniqueRequestedItems.some(id => !validItemIds.has(id))
+    ) {
+      return res.status(400).json({ success: false, error: 'One or more selected items are invalid for this order.' })
+    }
+
+    const cleanReason = typeof reason === 'string' && reason.trim()
+      ? reason.trim().slice(0, 200)
+      : 'No reason provided'
 
     const returnRequest = await prisma.return.create({
       data: {
-        orderId: orderId,
-        reason: reason || 'No reason provided',
-        items: items // 👈 Saves the array of selected item IDs to the DB
+        orderId: order.id,
+        reason: cleanReason,
+        items: uniqueRequestedItems,
       },
-    });
+    })
 
-    console.log(`✅  Return requested for order: ${orderId} | Items: ${items.length}`);
-    res.json({ success: true, message: 'Return requested successfully.', return: returnRequest });
-
+    console.log(`Return requested for order: ${order.id} | Items: ${uniqueRequestedItems.length}`)
+    return res.status(201).json({
+      success: true,
+      message: 'Return requested successfully.',
+      return: returnRequest,
+    })
   } catch (err) {
-    console.error('return error:', err);
-    res.status(500).json({ success: false, error: 'Failed to request return.' });
+    if (err.code === 'P2002') {
+      return res.status(409).json({ success: false, error: 'Return already requested for this order.' })
+    }
+    console.error('return error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to request return.' })
   }
-});
+})
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ADMIN — GET /api/admin/returns
@@ -483,59 +499,40 @@ app.post('/api/admin/returns', requireAdmin, async (req, res) => {
 });
 
 
-// API endpoint to update the delivery date
-app.post('/api/orders/:id/deliver', async (req, res) => {
-  const orderId = req.params.id;
-
+app.post('/api/orders/:id/deliver', requireAdmin, async (req, res) => {
   try {
     const updatedOrder = await prisma.order.update({
-      where: { id: orderId },
+      where: { id: req.params.id },
       data: { deliveredAt: new Date() },
-    });
+    })
 
-    if (!updatedOrder) {
-      return res.status(404).json({ success: false, error: 'Order not found.' });
-    }
-
-    console.log(`✅  Order ${orderId} marked as delivered.`);
-    res.json({ success: true, message: 'Order marked as delivered.', order: updatedOrder });
-
+    console.log(`Order ${req.params.id} marked as delivered.`)
+    return res.json({ success: true, message: 'Order marked as delivered.', order: updatedOrder })
   } catch (err) {
-    console.error('deliver error:', err);
-    res.status(500).json({ success: false, error: 'Failed to update delivery status.' });
+    if (err.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Order not found.' })
+    }
+    console.error('deliver error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to update delivery status.' })
   }
-});
+})
 
 
-
-
-
-// ══════════════════════════════════════════════════════════════════════════════
-// PUBLIC — GET /api/orders
-//
-// Fetches orders using the same smart phone number formatting.
-// ══════════════════════════════════════════════════════════════════════════════
-app.get('/api/orders', async (req, res) => {
+// CUSTOMER — GET /api/orders
+app.get('/api/orders', requireCustomer, async (req, res) => {
   try {
-    const email = req.query.email;
+    const orders = await prisma.order.findMany({
+      where: { shippingEmail: req.customer.email },
+      include: { items: true, returnRequest: true },
+      orderBy: { createdAt: 'desc' },
+    })
 
-    if (email) {
-      const standardizedEmail = email.toLowerCase().trim();
-
-      const orders = await prisma.order.findMany({
-        where: { shippingEmail: standardizedEmail },
-        include: { items: true, returnRequest: true },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      res.json({ success: true, orders });
-    } else {
-      res.status(400).json({ success: false, error: 'Email is required!' });
-    }
+    return res.json({ success: true, orders })
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to fetch orders.' });
+    console.error('GET /api/orders error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to fetch orders.' })
   }
-});
+})
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -1374,30 +1371,53 @@ app.post('/api/contact', async (req, res) => {
 })
 
 // ── 1. Route to SEND the OTP ──
+const OTP_TTL_MS = 10 * 60 * 1000
+const OTP_COOLDOWN_MS = 30 * 1000
+const OTP_MAX_ATTEMPTS = 5
+
+function pruneExpiredOtps() {
+  const now = Date.now()
+  for (const [key, record] of otpStore.entries()) {
+    if (now > record.expiresAt) otpStore.delete(key)
+  }
+}
+
 app.post('/api/auth/send-otp', async (req, res) => {
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ success: false, error: 'Email is required' });
+  const rawEmail = req.body?.email
+  if (typeof rawEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail.trim())) {
+    return res.status(400).json({ success: false, error: 'A valid email is required.' })
+  }
 
-  // Generate a random 4-digit code (e.g., 4829)
-  const otp = Math.floor(1000 + Math.random() * 9000).toString();
+  pruneExpiredOtps()
 
-  // Store it in memory for 10 minutes
-  otpStore.set(email.toLowerCase(), {
+  const normalizedEmail = rawEmail.trim().toLowerCase()
+  const existing = otpStore.get(normalizedEmail)
+  if (existing && Date.now() - existing.sentAt < OTP_COOLDOWN_MS) {
+    return res.status(429).json({
+      success: false,
+      error: 'Please wait 30 seconds before requesting another code.',
+    })
+  }
+
+  const otp = crypto.randomInt(1000, 10000).toString()
+
+  otpStore.set(normalizedEmail, {
     otp,
-    expiresAt: Date.now() + 10 * 60 * 1000
-  });
+    expiresAt: Date.now() + OTP_TTL_MS,
+    sentAt: Date.now(),
+    attempts: 0,
+  })
 
   try {
-    // 👈 FIXED: Changed 'transporter' to 'mailer'
     if (!brevoClient) {
-      console.warn('⚠️  Nodemailer is not configured. OTP printed to console instead.');
-      console.log(`\n🔑  [DEV MODE] OTP for ${email} is: ${otp}\n`);
-      return res.json({ success: true, message: 'OTP generated (Dev Mode)' });
+      console.warn('Brevo is not configured. OTP printed to console instead.')
+      console.log(`\n[DEV MODE] OTP for ${normalizedEmail} is: ${otp}\n`)
+      return res.json({ success: true, message: 'OTP generated (Dev Mode)' })
     }
 
     await brevoClient.transactionalEmails.sendTransacEmail({
       sender: { name: 'PahariKnits', email: process.env.EMAIL_USER },
-      to: [{ email }],
+      to: [{ email: normalizedEmail }],
       subject: 'Your PahariKnits Login Code',
       htmlContent: `
         <div style="font-family: sans-serif; text-align: center; padding: 20px;">
@@ -1406,47 +1426,61 @@ app.post('/api/auth/send-otp', async (req, res) => {
           <h1 style="font-size: 40px; color: #B8892E; letter-spacing: 4px;">${otp}</h1>
           <p style="color: #666; font-size: 12px;">This code expires in 10 minutes. Do not share it with anyone.</p>
         </div>
-      `
-    });
+      `,
+    })
 
-    // await mailer.sendMail({
-    //   from: process.env.EMAIL_USER,
-    //   to: email,
-    //   subject: 'Your PahariKnits Login Code',
-    //   html: `
-    //     <div style="font-family: sans-serif; text-align: center; padding: 20px;">
-    //       <h2 style="color: #1A2D50;">PahariKnits Login</h2>
-    //       <p>Your one-time secure login code is:</p>
-    //       <h1 style="font-size: 40px; color: #B8892E; letter-spacing: 4px;">${otp}</h1>
-    //       <p style="color: #666; font-size: 12px;">This code expires in 10 minutes. Do not share it with anyone.</p>
-    //     </div>
-    //   `
-    // });
-    res.json({ success: true, message: 'OTP sent!' });
+    return res.json({ success: true, message: 'OTP sent!' })
   } catch (error) {
-    console.error('Email error:', error);
-    res.status(500).json({ success: false, error: 'Failed to send email' });
+    otpStore.delete(normalizedEmail)
+    console.error('Email error:', error)
+    return res.status(500).json({ success: false, error: 'Failed to send email.' })
   }
-});
+})
 
 // ── 2. Route to VERIFY the OTP ──
 app.post('/api/auth/verify-otp', (req, res) => {
-  const { email, otp } = req.body;
-  const record = otpStore.get(email.toLowerCase());
-
-  // Check if it exists, matches, and isn't expired
-  if (!record || record.otp !== otp || Date.now() > record.expiresAt) {
-    return res.status(400).json({ success: false, error: 'Invalid or expired OTP' });
+  const { email, otp } = req.body || {}
+  if (typeof email !== 'string' || typeof otp !== 'string') {
+    return res.status(400).json({ success: false, error: 'Email and OTP are required.' })
   }
 
-  // Success! Delete the OTP so it can't be used again
-  otpStore.delete(email.toLowerCase());
+  const normalizedEmail = email.trim().toLowerCase()
+  const record = otpStore.get(normalizedEmail)
 
-  // 👈 ADDED: Log the successful verification for your terminal
-  console.log(`✅  Email verified: ${email}`);
+  if (!record || Date.now() > record.expiresAt) {
+    otpStore.delete(normalizedEmail)
+    return res.status(400).json({ success: false, error: 'Invalid or expired OTP.' })
+  }
 
-  res.json({ success: true, email });
-});
+  const expectedBuf = Buffer.from(record.otp, 'utf8')
+  const receivedBuf = Buffer.from(otp.trim(), 'utf8')
+  const matches =
+    expectedBuf.length === receivedBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, receivedBuf)
+
+  if (!matches) {
+    record.attempts += 1
+    if (record.attempts >= OTP_MAX_ATTEMPTS) {
+      otpStore.delete(normalizedEmail)
+      return res.status(429).json({
+        success: false,
+        error: 'Too many invalid attempts. Please request a new code.',
+      })
+    }
+    return res.status(400).json({ success: false, error: 'Invalid or expired OTP.' })
+  }
+
+  otpStore.delete(normalizedEmail)
+
+  const token = jwt.sign(
+    { email: normalizedEmail, role: 'customer' },
+    JWT_SECRET,
+    { expiresIn: '30d' }
+  )
+
+  console.log(`Email verified: ${normalizedEmail}`)
+  return res.json({ success: true, email: normalizedEmail, token })
+})
 
 // ══════════════════════════════════════════════════════════════════════════════
 // PUBLIC — GET /api/feedback/check
@@ -1533,43 +1567,40 @@ app.post('/api/feedback', async (req, res) => {
 // Returns a JWT valid for 8 hours.
 // ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/admin/login', (req, res) => {
-  const { username, password } = req.body
+  const { username, password } = req.body || {}
 
-  const cleanUser = (ADMIN_USERNAME || "").trim();
-  const cleanPass = (ADMIN_PASSWORD || "").trim();
-
-  if (!username || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     return res.status(400).json({ success: false, error: 'username and password are required.' })
   }
 
-  if (username.length !== cleanUser.length || password.length !== cleanPass.length) {
-    return res.status(401).json({ success: false, error: 'Invalid credentials.' })
-  }
+  const cleanUser = (ADMIN_USERNAME || '').trim()
+  const cleanPass = (ADMIN_PASSWORD || '').trim()
 
-  // ── Constant-time comparison to prevent user enumeration ─────────────────
-  const userMatch = crypto.timingSafeEqual(
-    Buffer.from(username),
-    Buffer.from(cleanUser)
-  )
-  const passMatch = crypto.timingSafeEqual(
-    Buffer.from(password),
-    Buffer.from(cleanPass)
-  )
+  const userBuf = Buffer.from(username, 'utf8')
+  const cleanUserBuf = Buffer.from(cleanUser, 'utf8')
+  const passBuf = Buffer.from(password, 'utf8')
+  const cleanPassBuf = Buffer.from(cleanPass, 'utf8')
+
+  const userMatch =
+    userBuf.length === cleanUserBuf.length &&
+    crypto.timingSafeEqual(userBuf, cleanUserBuf)
+  const passMatch =
+    passBuf.length === cleanPassBuf.length &&
+    crypto.timingSafeEqual(passBuf, cleanPassBuf)
 
   if (!userMatch || !passMatch) {
-    console.warn(`⚠️  Failed admin login attempt for username: "${username}"`)
-    // Deliberately vague — don't reveal whether username or password was wrong
+    console.warn(`Failed admin login attempt for username: "${username}"`)
     return res.status(401).json({ success: false, error: 'Invalid credentials.' })
   }
 
   const token = jwt.sign(
-    { username, role: 'admin' },
+    { username: cleanUser, role: 'admin' },
     JWT_SECRET,
     { expiresIn: '8h' }
   )
 
-  console.log(`🔑  Admin login: ${username}`)
-  res.json({ success: true, token })
+  console.log(`Admin login: ${cleanUser}`)
+  return res.json({ success: true, token })
 })
 
 // ══════════════════════════════════════════════════════════════════════════════

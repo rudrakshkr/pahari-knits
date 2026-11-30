@@ -91,4 +91,6 @@ model Feedback {
   productId    String   @unique
   customerName String
   createdAt    DateTime @default(now())
+
+  @@unique([productId, customerName])
 }

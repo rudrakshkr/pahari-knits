@@ -8,8 +8,8 @@
     "build": "npx prisma generate",
     "dev": "nodemon index.js",
     "db:push": "npx prisma db push",
-    "db:seed": "node seed.js",
-    "db:setup": "npx prisma db push && node seed.js"
+    "db:seed": "node prisma/seed.js",
+    "db:setup": "npx prisma db push && node prisma/seed.js"
   },
   "dependencies": {
     "@getbrevo/brevo": "^5.0.1",

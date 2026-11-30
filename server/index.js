@@ -38,8 +38,7 @@ const express = require('express')
 const cors = require('cors')
 const crypto = require('crypto')
 const Razorpay = require('razorpay')
-const jwt = require('jsonwebtoken')
-const nodemailer = require('nodemailer')
+const jwt = require('jsonwebtoken');
 const otpStore = new Map();
 const brevo = require('@getbrevo/brevo');
 
@@ -264,6 +263,7 @@ app.post('/api/create-order', async (req, res) => {
 
     for (const item of items) {
       if (
+        !item ||
         typeof item.id !== 'string' ||
         !Number.isInteger(item.quantity) ||
         item.quantity <= 0
@@ -432,24 +432,73 @@ app.post('/api/returns', requireCustomer, async (req, res) => {
 // ADMIN — GET /api/admin/returns
 // Fetches all returns, including the full order details and items.
 // ══════════════════════════════════════════════════════════════════════════════
-app.get('/api/admin/returns', requireAdmin, async (req, res) => {
+app.post('/api/admin/returns', requireAdmin, async (req, res) => {
   try {
-    const returns = await prisma.return.findMany({
-      include: {
-        order: {
-          include: { items: true } // Pulls in the products so you know what to expect in the mail
-        }
-      },
-      orderBy: { createdAt: 'desc' } // Newest return requests at the top
-    });
+    const { id, action, reason } = req.body || {}
 
-    res.json({ success: true, returns });
+    if (typeof id !== 'string' || !id.trim()) {
+      return res.status(400).json({ success: false, error: 'Return ID is required.' })
+    }
 
+    const existing = await prisma.return.findUnique({ where: { id } })
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Return request not found.' })
+    }
+
+    let dataToUpdate
+
+    if (action === 'receive') {
+      if (existing.rejectedAt) {
+        return res.status(409).json({ success: false, error: 'Cannot receive a rejected return.' })
+      }
+      if (existing.receivedAt) {
+        return res.status(409).json({ success: false, error: 'Return is already marked as received.' })
+      }
+      dataToUpdate = { receivedAt: new Date(), status: 'RECEIVED' }
+      console.log(`Return ${id} marked as received.`)
+    } else if (action === 'refund') {
+      if (existing.rejectedAt) {
+        return res.status(409).json({ success: false, error: 'Cannot refund a rejected return.' })
+      }
+      if (!existing.receivedAt) {
+        return res.status(409).json({ success: false, error: 'Item must be received before issuing a refund.' })
+      }
+      if (existing.refundedAt) {
+        return res.status(409).json({ success: false, error: 'Return is already marked as refunded.' })
+      }
+      dataToUpdate = { refundedAt: new Date(), status: 'REFUNDED' }
+      console.log(`Return ${id} marked as refunded.`)
+    } else if (action === 'reject') {
+      if (existing.receivedAt || existing.refundedAt) {
+        return res.status(409).json({ success: false, error: 'Cannot reject a return that has already been received or refunded.' })
+      }
+      if (existing.rejectedAt) {
+        return res.status(409).json({ success: false, error: 'Return is already rejected.' })
+      }
+      if (typeof reason !== 'string' || !reason.trim()) {
+        return res.status(400).json({ success: false, error: 'Rejection reason is required.' })
+      }
+      dataToUpdate = {
+        rejectedAt: new Date(),
+        rejectionReason: reason.trim().slice(0, 500),
+        status: 'REJECTED',
+      }
+      console.log(`Return ${id} rejected.`)
+    } else {
+      return res.status(400).json({ success: false, error: 'Invalid action.' })
+    }
+
+    const updatedReturn = await prisma.return.update({
+      where: { id },
+      data: dataToUpdate,
+    })
+
+    return res.json({ success: true, return: updatedReturn })
   } catch (err) {
-    console.error('GET /api/admin/returns error:', err);
-    res.status(500).json({ success: false, error: 'Failed to fetch returns.' });
-  };
-});
+    console.error('POST /api/admin/returns error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to process return.' })
+  }
+})
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ADMIN — POST /api/admin/returns
@@ -1297,76 +1346,78 @@ app.post('/api/verify-payment', async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/contact', async (req, res) => {
   try {
-    const { name, email, topic, message } = req.body
+    const { name, email, topic, message } = req.body || {}
 
-    if (!name?.trim() || !email?.trim() || !message?.trim()) {
-      return res.status(400).json({ success: false, error: 'name, email, and message are required.' })
+    if (
+      typeof name !== 'string' || !name.trim() ||
+      typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+      typeof message !== 'string' || !message.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'Valid name, email, and message are required.',
+      })
     }
 
-    console.log(`📬  Contact form — ${name} <${email}> [${topic}]`)
+    const cleanName = name.trim()
+    const cleanEmail = email.trim().toLowerCase()
+    const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim() : 'Other'
+    const cleanMessage = message.trim()
+
+    console.log(`Contact form — ${cleanName} <${cleanEmail}> [${cleanTopic}]`)
 
     await prisma.contactMessage.create({
       data: {
-        name,
-        email,
-        topic: topic || 'Other',
-        message
-      }
+        name: cleanName,
+        email: cleanEmail,
+        topic: cleanTopic,
+        message: cleanMessage,
+      },
     })
 
-    // ── 2. Send email if SMTP is configured ──────────────────────────────
     if (brevoClient) {
-      const sender = (process.env.EMAIL_USER || "").trim()
-      const recipientEmail = (process.env.CONTACT_EMAIL || "").trim() || sender
-      console.log(recipientEmail, sender)
+      const sender = (process.env.EMAIL_USER || '').trim()
+      const recipientEmail = (process.env.CONTACT_EMAIL || '').trim() || sender
 
-      await brevoClient.transactionalEmails.sendTransacEmail({
-        sender: {name: 'PahariKnits', email: sender},
-        to: [{ email: recipientEmail }],
-        subject: `[PahariKnits Contact] ${topic} — from ${name}`,
-        textContent: `Name:    ${name}\nEmail:   ${email}\nTopic:   ${topic}\n\n${message}`,
-        htmlContent: `
-          <div style="font-family:sans-serif;max-width:600px">
-            <h2 style="color:#1D3461">New contact message</h2>
-            <table style="width:100%;border-collapse:collapse">
-              <tr><td style="padding:4px 8px;color:#666">Name</td><td style="padding:4px 8px"><strong>${name}</strong></td></tr>
-              <tr><td style="padding:4px 8px;color:#666">Email</td><td style="padding:4px 8px"><a href="mailto:${email}">${email}</a></td></tr>
-              <tr><td style="padding:4px 8px;color:#666">Topic</td><td style="padding:4px 8px">${topic}</td></tr>
-            </table>
-            <div style="margin-top:16px;padding:16px;background:#F7F5F1;border-radius:8px">
-              <p style="margin:0;white-space:pre-wrap">${message}</p>
-            </div>
-          </div>
-        `,
-      })
-
-      // await mailer.sendMail({
-      //   from: sender,
-      //   to: recipientEmail,
-      //   replyTo: email,
-      //   subject: `[PahariKnits Contact] ${topic} — from ${name}`,
-      //   text: `Name:    ${name}\nEmail:   ${email}\nTopic:   ${topic}\n\n${message}`,
-      //   html: `
-      //     <div style="font-family:sans-serif;max-width:600px">
-      //       <h2 style="color:#1D3461">New contact message</h2>
-      //       <table style="width:100%;border-collapse:collapse">
-      //         <tr><td style="padding:4px 8px;color:#666">Name</td><td style="padding:4px 8px"><strong>${name}</strong></td></tr>
-      //         <tr><td style="padding:4px 8px;color:#666">Email</td><td style="padding:4px 8px"><a href="mailto:${email}">${email}</a></td></tr>
-      //         <tr><td style="padding:4px 8px;color:#666">Topic</td><td style="padding:4px 8px">${topic}</td></tr>
-      //       </table>
-      //       <div style="margin-top:16px;padding:16px;background:#F7F5F1;border-radius:8px">
-      //         <p style="margin:0;white-space:pre-wrap">${message}</p>
-      //       </div>
-      //     </div>
-      //   `,
-      // })
-      console.log(`📧  Contact email sent to ${recipientEmail}`)
+      if (sender && recipientEmail) {
+        try {
+          await brevoClient.transactionalEmails.sendTransacEmail({
+            sender: { name: 'PahariKnits', email: sender },
+            to: [{ email: recipientEmail }],
+            replyTo: { email: cleanEmail, name: cleanName },
+            subject: `[PahariKnits Contact] ${cleanTopic} — from ${cleanName}`,
+            textContent: `Name:    ${cleanName}\nEmail:   ${cleanEmail}\nTopic:   ${cleanTopic}\n\n${cleanMessage}`,
+            htmlContent: `
+              <div style="font-family:sans-serif;max-width:600px">
+                <h2 style="color:#1D3461">New contact message</h2>
+                <table style="width:100%;border-collapse:collapse">
+                  <tr><td style="padding:4px 8px;color:#666">Name</td><td style="padding:4px 8px"><strong>${escapeHtml(cleanName)}</strong></td></tr>
+                  <tr><td style="padding:4px 8px;color:#666">Email</td><td style="padding:4px 8px"><a href="mailto:${escapeHtml(cleanEmail)}">${escapeHtml(cleanEmail)}</a></td></tr>
+                  <tr><td style="padding:4px 8px;color:#666">Topic</td><td style="padding:4px 8px">${escapeHtml(cleanTopic)}</td></tr>
+                </table>
+                <div style="margin-top:16px;padding:16px;background:#F7F5F1;border-radius:8px">
+                  <p style="margin:0;white-space:pre-wrap">${escapeHtml(cleanMessage)}</p>
+                </div>
+              </div>
+            `,
+          })
+          console.log(`Contact email sent to ${recipientEmail}`)
+        } catch (emailErr) {
+          console.error('Contact email failed (message saved to DB):', emailErr)
+        }
+      }
     }
 
-    res.status(200).json({ success: true, message: 'Message received. We will reply within 24 hours.' })
+    return res.status(200).json({
+      success: true,
+      message: 'Message received. We will reply within 24 hours.',
+    })
   } catch (err) {
     console.error('contact error:', err)
-    res.status(500).json({ success: false, error: 'Failed to send message. Please try again.' })
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to send message. Please try again.',
+    })
   }
 })
 
@@ -1489,34 +1540,30 @@ app.post('/api/auth/verify-otp', (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 app.get('/api/feedback/check', async (req, res) => {
   try {
-    const { productId, customerName } = req.query;
+    const productId = typeof req.query.productId === 'string' ? req.query.productId.trim() : ''
+    const customerName = typeof req.query.customerName === 'string' ? req.query.customerName.trim() : ''
 
     if (!productId || !customerName) {
-      return res.status(400).json({ success: false, error: 'productId and customerName are required.' });
+      return res.status(400).json({ success: false, error: 'productId and customerName are required.' })
     }
 
-    // Check if the product itself exists
-    const product = await prisma.product.findUnique({
-      where: { id: productId },
-    });
-
+    const product = await prisma.product.findUnique({ where: { id: productId } })
     if (!product) {
-      // Use 404 Not Found if the product doesn't exist
-      return res.status(404).json({ success: false, error: 'Product not found.' });
+      return res.status(404).json({ success: false, error: 'Product not found.' })
     }
 
     const existingFeedback = await prisma.feedback.findUnique({
       where: {
-        productId: productId,
+        productId_customerName: { productId, customerName },
       },
-    });
+    })
 
-    res.json({ success: true, exists: !!existingFeedback });
+    return res.json({ success: true, exists: Boolean(existingFeedback) })
   } catch (err) {
-    console.error('feedback check error:', err);
-    res.status(500).json({ success: false, error: 'Failed to check feedback.' });
+    console.error('feedback check error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to check feedback.' })
   }
-});
+})
 
 // ══════════════════════════════════════════════════════════════════════════════
 // PUBLIC — POST /api/feedback
@@ -1526,35 +1573,40 @@ app.get('/api/feedback/check', async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/feedback', async (req, res) => {
   try {
-    const { rating, feedback, productId, customerName } = req.body
+    const { rating, feedback, productId, customerName } = req.body || {}
 
-    // Basic validation
-    if (typeof rating !== 'number' || rating < 1 || rating > 5) {
-      return res.status(400).json({ success: false, error: 'A rating between 1 and 5 is required.' })
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ success: false, error: 'An integer rating between 1 and 5 is required.' })
     }
-    if (!productId || !customerName) {
-      return res.status(400).json({ success: false, error: 'productId and customerName are required' });
+    if (typeof productId !== 'string' || !productId.trim() || typeof customerName !== 'string' || !customerName.trim()) {
+      return res.status(400).json({ success: false, error: 'productId and customerName are required.' })
     }
-    console.log(`🌟  New Feedback — Rating: ${rating}/5 for product ${productId} by ${customerName}`)
+
+    const cleanProductId = productId.trim()
+    const cleanCustomerName = customerName.trim()
+
+    const product = await prisma.product.findUnique({ where: { id: cleanProductId } })
+    if (!product) {
+      return res.status(404).json({ success: false, error: 'Product not found.' })
+    }
 
     await prisma.feedback.create({
       data: {
-        rating: rating,
-        message: feedback || null,
-        productId,
-        customerName,
-      }
+        rating,
+        message: typeof feedback === 'string' && feedback.trim() ? feedback.trim() : null,
+        productId: cleanProductId,
+        customerName: cleanCustomerName,
+      },
     })
-    console.log(`💾  Feedback saved to database!`)
 
-    res.status(201).json({ success: true, message: 'Feedback received. Thank you!' })
+    console.log(`New Feedback — Rating: ${rating}/5 for ${cleanProductId} by ${cleanCustomerName}`)
+    return res.status(201).json({ success: true, message: 'Feedback received. Thank you!' })
   } catch (err) {
-    // Prisma's P2002 code indicates a unique constraint violation
     if (err.code === 'P2002') {
-      return res.status(409).json({ success: false, error: 'Feedback for this product already exists.' });
+      return res.status(409).json({ success: false, error: 'Feedback for this product already exists.' })
     }
     console.error('feedback error:', err)
-    res.status(500).json({ success: false, error: 'Failed to save feedback.' })
+    return res.status(500).json({ success: false, error: 'Failed to save feedback.' })
   }
 })
 
@@ -1603,6 +1655,65 @@ app.post('/api/admin/login', (req, res) => {
   return res.json({ success: true, token })
 })
 
+function validateProductPayload(body) {
+  const {
+    name, price, category, origin, description, images,
+    badge, inStock, material, dimensions, care, maxQuantity,
+  } = body || {}
+
+  const requiredStrings = { name, category, origin, description }
+  const missing = Object.entries(requiredStrings)
+    .filter(([, v]) => typeof v !== 'string' || !v.trim())
+    .map(([k]) => k)
+
+  if (missing.length) {
+    return { error: `Missing or invalid fields: ${missing.join(', ')}` }
+  }
+
+  const numericPrice = Number(price)
+  if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+    return { error: 'price must be a positive number (INR).' }
+  }
+
+  if (!Array.isArray(images)) {
+    return { error: 'images must be a non-empty array of URLs.' }
+  }
+  const cleanImages = images
+    .filter(u => typeof u === 'string')
+    .map(u => u.trim())
+    .filter(Boolean)
+
+  if (cleanImages.length === 0) {
+    return { error: 'images must contain at least one valid URL.' }
+  }
+
+  let parsedMaxQty = null
+  if (maxQuantity !== undefined && maxQuantity !== null && maxQuantity !== '') {
+    const num = Number(maxQuantity)
+    if (!Number.isInteger(num) || num <= 0) {
+      return { error: 'maxQuantity must be a positive integer or empty.' }
+    }
+    parsedMaxQty = num
+  }
+
+  return {
+    data: {
+      name: name.trim(),
+      price: Math.round(numericPrice),
+      category: category.trim().toLowerCase(),
+      origin: origin.trim(),
+      description: description.trim(),
+      images: cleanImages,
+      badge: typeof badge === 'string' && badge.trim() ? badge.trim() : null,
+      inStock: typeof inStock === 'boolean' ? inStock : true,
+      material: typeof material === 'string' && material.trim() ? material.trim() : null,
+      dimensions: typeof dimensions === 'string' && dimensions.trim() ? dimensions.trim() : null,
+      care: typeof care === 'string' && care.trim() ? care.trim() : null,
+      maxQuantity: parsedMaxQty,
+    },
+  }
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ADMIN — GET /api/admin/products
 // Returns all products with full detail (no related query needed here).
@@ -1625,45 +1736,17 @@ app.get('/api/admin/products', requireAdmin, async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/admin/products', requireAdmin, async (req, res) => {
   try {
-    const {
-      name, price, category, origin, description, images,
-      badge, inStock, material, dimensions, care, maxQuantity,
-    } = req.body
-
-    // Minimal validation
-    const required = { name, price, category, origin, description }
-    const missing = Object.entries(required)
-      .filter(([, v]) => !v && v !== 0)
-      .map(([k]) => k)
-
-    if (missing.length) {
-      return res.status(400).json({ success: false, error: `Missing fields: ${missing.join(', ')}` })
-    }
-    if (!Array.isArray(images) || images.length === 0) {
-      return res.status(400).json({ success: false, error: 'images must be a non-empty array of URLs.' })
-    }
-    if (typeof price !== 'number' || price <= 0) {
-      return res.status(400).json({ success: false, error: 'price must be a positive number (INR).' })
+    const { data, error } = validateProductPayload(req.body)
+    if (error) {
+      return res.status(400).json({ success: false, error })
     }
 
-    const product = await prisma.product.create({
-      data: {
-        name, price: Math.round(price), category: category.toLowerCase(),
-        origin, description, images,
-        badge: badge || null,
-        inStock: inStock ?? true,
-        material: material || null,
-        dimensions: dimensions || null,
-        care: care || null,
-        maxQuantity: maxQuantity ? Number(maxQuantity) : null,
-      },
-    })
-
-    console.log(`➕  Product added: ${product.id} — ${product.name}`)
-    res.status(201).json({ success: true, product: normaliseProduct(product) })
+    const product = await prisma.product.create({ data })
+    console.log(`Product added: ${product.id} — ${product.name}`)
+    return res.status(201).json({ success: true, product: normaliseProduct(product) })
   } catch (err) {
     console.error('admin POST product error:', err)
-    res.status(500).json({ success: false, error: 'Failed to create product.' })
+    return res.status(500).json({ success: false, error: 'Failed to create product.' })
   }
 })
 
@@ -1673,30 +1756,24 @@ app.post('/api/admin/products', requireAdmin, async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
   try {
-    const {
-      name, price, category, origin, description, images,
-      badge, inStock, material, dimensions, care, maxQuantity,
-    } = req.body
+    const { data, error } = validateProductPayload(req.body)
+    if (error) {
+      return res.status(400).json({ success: false, error })
+    }
 
     const product = await prisma.product.update({
       where: { id: req.params.id },
-      data: {
-        name, price: Math.round(price), category: category.toLowerCase(),
-        origin, description, images,
-        badge: badge || null,
-        inStock: inStock ?? true,
-        material: material || null,
-        dimensions: dimensions || null,
-        care: care || null,
-        maxQuantity: maxQuantity ? Number(maxQuantity) : null,
-      },
+      data,
     })
 
-    console.log(`✏️  Product updated: ${product.id} — ${product.name}`)
-    res.json({ success: true, product: normaliseProduct(product) })
+    console.log(`Product updated: ${product.id} — ${product.name}`)
+    return res.json({ success: true, product: normaliseProduct(product) })
   } catch (err) {
+    if (err.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Product not found.' })
+    }
     console.error('admin PUT product error:', err)
-    res.status(500).json({ success: false, error: 'Failed to update product.' })
+    return res.status(500).json({ success: false, error: 'Failed to update product.' })
   }
 })
 

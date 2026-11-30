@@ -87,8 +87,13 @@ export default function Checkout() {
         )
         const data = await res.json()
 
-        if (data[0].Status === 'Success') {
-          const location = data[0].PostOffice[0]
+        if (
+            Array.isArray(data) &&
+            data[0]?.Status === 'Success' &&
+            Array.isArray(data[0]?.PostOffice) &&
+            data[0].PostOffice.length > 0
+          ) {
+            const location = data[0].PostOffice[0]
 
           setShipping((prev) => ({
             ...prev,
@@ -267,7 +272,15 @@ export default function Checkout() {
           const verifyData = await verifyRes.json()
 
           if (!verifyRes.ok || !verifyData.success) {
-            throw new Error(verifyData.error || 'Verification failed')
+            if (
+              verifyData.outcome === 'REFUNDED' ||
+              verifyData.outcome === 'REFUND_PENDING'
+            ) {
+              clearCart()
+            }
+            throw new Error(
+              verifyData.error || verifyData.message || 'Verification failed'
+            )
           }
 
           clearCart()

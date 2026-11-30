@@ -11,6 +11,8 @@ export function CartProvider({ children }) {
   const [items, setItems] = useState([])
 
   const addToCart = (product) => {
+    let didAdd = false
+
     setItems(prev => {
       const existing = prev.find(item => item.product.id === product.id)
       const currentQty = existing ? existing.quantity : 0
@@ -19,6 +21,8 @@ export function CartProvider({ children }) {
       if (currentQty >= maxAllowed) {
         return prev
       }
+
+      didAdd = true
 
       if (existing) {
         return prev.map(item =>
@@ -30,6 +34,8 @@ export function CartProvider({ children }) {
 
       return [...prev, { product, quantity: 1 }]
     })
+
+    return didAdd
   }
 
   const removeFromCart = (id) => {

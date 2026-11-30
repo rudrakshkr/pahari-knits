@@ -11,6 +11,7 @@ export default function Feedback() {
   const [feedback, setFeedback] = useState('')
   const [submitted, setSubmitted] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [submitError, setSubmitError] = useState(null)
 
   // New state for pre-submission check
   const [alreadyExists, setAlreadyExists] = useState(false)
@@ -25,7 +26,8 @@ export default function Feedback() {
 
     const checkFeedback = async () => {
       try {
-        const res = await fetch(`/api/feedback/check?productId=${productId}&customerName=${customerName}`)
+        const params = new URLSearchParams({ productId, customerName })
+        const res = await fetch(`/api/feedback/check?${params.toString()}`)
         const data = await res.json()
         if (data.exists || !data.success) {
           setAlreadyExists(true);
@@ -44,27 +46,28 @@ export default function Feedback() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (rating === 0 || !productId || !customerName) return
-    
+
+    setSubmitError(null)
     setLoading(true)
-    
+
     try {
       const res = await fetch('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rating, feedback, productId, customerName }),
       })
-      
-      if (!res.ok) {
-        if (res.status === 409) { // Conflict - feedback already exists
-          setAlreadyExists(true)
-        } else {
-          throw new Error('Failed to submit feedback')
-        }
-      } else {
+      const data = await res.json().catch(() => ({}))
+
+      if (res.ok && data.success) {
         setSubmitted(true)
+      } else if (res.status === 409) {
+        setAlreadyExists(true)
+      } else {
+        setSubmitError(data.error || 'Failed to submit feedback. Please try again.')
       }
     } catch (error) {
       console.error('Feedback submission failed', error)
+      setSubmitError('Network error while submitting feedback. Please try again.')
     } finally {
       setLoading(false)
     }
@@ -132,6 +135,13 @@ export default function Feedback() {
             How was your experience with PahariKnits?
           </p>
         </div>
+
+        {submitError && (
+          <div className='flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs font-medium text-red-700'>
+            <span>⚠</span>
+            <span>{submitError}</span>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-5">
           {/* Star Rating */}

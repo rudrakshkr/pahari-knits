@@ -14,26 +14,32 @@ export default function Contact() {
   const [message, setMessage] = useState('')
   const [sent, setSent]       = useState(false)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null);
 
   const handleSend = async (e) => {
-    e.preventDefault();
-    setLoading(true);
+    e.preventDefault()
+    setError(null)
+    setLoading(true)
     try {
       const res = await fetch('/api/contact', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, topic, message }),
-      });
+      })
+      const data = await res.json().catch(() => ({}))
 
-      if (res.ok) {
-        setSent(true);
+      if (res.ok && data.success) {
+        setSent(true)
+      } else {
+        setError(data.error || 'Could not send message. Please try again.')
       }
     } catch (err) {
-      console.error("Frontend Error:", err);
+      console.error('Frontend Error:', err)
+      setError('Network error while sending message. Please try again.')
     } finally {
-      setLoading(false);
+      setLoading(false)
     }
-  };
+  }
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -82,6 +88,13 @@ export default function Contact() {
             <span className="w-1 h-6 rounded-full bg-gold-500" />
             <h2 className="text-base font-bold text-ink-900">Send a Message</h2>
           </div>
+
+          {error && (
+            <div className="mb-5 flex items-center gap-2.5 bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-sm text-red-700">
+              <span>⚠</span>
+              <span>{error}</span>
+            </div>
+          )}
 
           {sent ? (
             <div className="text-center py-10 animate-in fade-in zoom-in duration-300">

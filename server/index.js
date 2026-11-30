@@ -230,11 +230,22 @@ app.get('/api/products/:id', async (req, res) => {
       return res.status(404).json({ success: false, error: `Product "${req.params.id}" not found.` })
     }
 
-    const related = await prisma.product.findMany({
-      where: { category: product.category, NOT: { id: product.id } },
+    const sameCategory = await prisma.product.findMany({
+      where: { category: product.category, inStock: true, NOT: { id: product.id } },
       take: 3,
       orderBy: { createdAt: 'asc' },
     })
+
+    let related = sameCategory
+    if (related.length < 3) {
+      const excludeIds = [product.id, ...related.map((p) => p.id)]
+      const fallback = await prisma.product.findMany({
+        where: { inStock: true, id: { notIn: excludeIds } },
+        take: 3 - related.length,
+        orderBy: { createdAt: 'asc' },
+      })
+      related = [...related, ...fallback]
+    }
 
     res.json({
       success: true,

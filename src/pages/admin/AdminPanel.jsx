@@ -288,7 +288,7 @@ export default function AdminPanel() {
   const [deleteTarget, setDelTarget] = useState(null)
   const [delLoading, setDelLoading] = useState(false)
   const [apiError, setApiError] = useState(null)
-  const [deliverLoading, setDeliverLoading] = useState(false);
+  const [deliveringOrderId, setDeliveringOrderId] = useState(null);
 
   // Rejection Modal State
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -379,16 +379,17 @@ export default function AdminPanel() {
   }
 
   const handleDeliver = async (orderId) => {
-    setDeliverLoading(true);
+    setDeliveringOrderId(orderId);
     try {
       const res = await authFetch(`/api/orders/${orderId}/deliver`, { method: 'POST' });
-      if (res.ok) {
-        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, deliveredAt: new Date().toISOString() } : o));
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, deliveredAt: data.order?.deliveredAt || new Date().toISOString() } : o));
       } else {
-        setApiError('Failed to mark as delivered');
+        setApiError(data.error || 'Failed to mark as delivered');
       }
     } finally {
-      setDeliverLoading(false);
+      setDeliveringOrderId(null);
     }
   }
 
@@ -685,7 +686,15 @@ export default function AdminPanel() {
                             <td className="px-4 py-3"><span className="font-bold text-[#B8892E]">{formatINR(o.amountINR)}</span></td>
                             <td className="px-4 py-3"><StatusChip status={o.status} /></td>
                             <td className="px-4 py-3 pr-2 text-right"><button onClick={() => setDelTarget({ type: 'order', id: o.id, label: 'order' })} className="text-white/30 hover:text-red-400 transition-colors px-3 py-1.5 rounded-lg hover:bg-red-500/10 text-xs font-medium">Delete</button></td>
-                            <td className="px-4 py-3 pr-5 text-right"><button onClick={() => handleDeliver(o.id)} disabled={deliverLoading || o.deliveredAt} className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${o.deliveredAt ? 'text-emerald-400 bg-emerald-500/10' : 'text-white/30 hover:text-emerald-400 hover:bg-emerald-500/10'}`}>{(deliverLoading || o.deliveredAt) ? "Delivered ✓" : "Mark Delivered"}</button></td>
+                            <td className="px-4 py-3 pr-5 text-right">
+                              <button 
+                                onClick={() => handleDeliver(o.id)} 
+                                disabled={deliveringOrderId === o.id || !o.deliveredAt} 
+                                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${o.deliveredAt ? 'text-emerald-400 bg-emerald-500/10' : 'text-white/30 hover:text-emerald-400 hover:bg-emerald-500/10'}`}
+                              >
+                                {deliveringOrderId === o.id ? 'Saving...' : o.deliveredAt ? "Delivered ✓" : "Mark Delivered"}
+                              </button>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -720,8 +729,12 @@ export default function AdminPanel() {
                         <button onClick={() => setDelTarget({ type: 'order', id: o.id, label: 'order' })} className="flex-1 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg text-xs font-bold transition-colors">
                           Delete
                         </button>
-                        <button onClick={() => handleDeliver(o.id)} disabled={deliverLoading || o.deliveredAt} className={`flex-[2] py-2.5 rounded-lg text-xs font-bold border transition-colors ${o.deliveredAt ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-white/5 hover:bg-white/10 text-white border-white/10'}`}>
-                          {(deliverLoading || o.deliveredAt) ? "Delivered ✓" : "Mark Delivered"}
+                        <button 
+                          onClick={() => handleDeliver(o.id)} 
+                          disabled={deliveringOrderId === o.id || o.deliveredAt} 
+                          className={`flex-[2] py-2.5 rounded-lg text-xs font-bold border transition-colors ${o.deliveredAt ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-white/5 hover:bg-white/10 text-white border-white/10'}`}
+                        >
+                          {deliveringOrderId === o.id ? 'Saving...' : o.deliveredAt ? "Delivered ✓" : "Mark Delivered"}
                         </button>
                       </div>
                     </div>

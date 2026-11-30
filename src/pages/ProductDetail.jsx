@@ -56,32 +56,84 @@ function Accordion({ title, children }) {
 
 // ── Related product mini-card ──────────────────────────────────────────────────
 function RelatedCard({ product }) {
+  const thumb = product.imageUrl || product.images?.[0]
+
   return (
     <Link
       to={`/product/${product.id}`}
-      className="group bg-white rounded-2xl overflow-hidden border border-line-200
-                 shadow-card hover:shadow-card-lg hover:-translate-y-0.5
-                 transition-all duration-200 flex flex-col"
+      className={[
+        'group bg-white rounded-2xl overflow-hidden border border-line-200',
+        'shadow-card hover:shadow-card-lg hover:-translate-y-0.5',
+        'transition-all duration-200 flex flex-col',
+        // Mobile carousel sizing → resets cleanly inside the sm/lg grid
+        'w-[76vw] max-w-[290px] sm:w-auto sm:max-w-none shrink-0 snap-start',
+        !product.inStock ? 'opacity-80' : '',
+      ].join(' ')}
     >
-      <div className="relative overflow-hidden">
-        <img
-          src={product.images[0]}
-          alt={product.name}
-          className="w-full h-44 object-cover group-hover:scale-105 transition-transform duration-300"
-        />
-        {product.badge && (
-          <span className={`absolute top-2.5 left-2.5 text-[10px] font-semibold px-2 py-0.5
-                            rounded-full ${BADGE_STYLE[product.badge] ?? 'bg-ink-500 text-white'}`}>
+      {/* Image */}
+      <div className="relative overflow-hidden aspect-[4/3] bg-cream-100">
+        {thumb && (
+          <img
+            src={thumb}
+            alt={product.name}
+            loading="lazy"
+            className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+              !product.inStock ? 'grayscale opacity-60' : ''
+            }`}
+          />
+        )}
+
+        {!product.inStock ? (
+          <span className="absolute top-3 left-3 bg-ink-900/80 text-white text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full">
+            Sold Out
+          </span>
+        ) : product.badge ? (
+          <span
+            className={`absolute top-3 left-3 text-[10px] font-semibold px-2.5 py-1 rounded-full tracking-wide shadow-sm ${
+              BADGE_STYLE[product.badge] ?? 'bg-ink-500 text-white'
+            }`}
+          >
             {product.badge}
           </span>
-        )}
+        ) : null}
+
+        {/* Origin scrim (matches Shop.jsx) */}
+        <div className="absolute bottom-0 left-0 right-0 h-14 bg-gradient-to-t from-black/45 to-transparent" />
+        <div className="absolute bottom-2.5 left-3.5 flex items-center gap-1.5">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              product.inStock ? 'bg-teal-400' : 'bg-red-400'
+            }`}
+          />
+          <span className="text-[10px] font-medium text-white/90 tracking-wide uppercase truncate max-w-[200px]">
+            {product.origin}
+          </span>
+        </div>
       </div>
-      <div className="p-4 flex flex-col flex-1">
-        <p className="text-[10px] font-medium text-teal-500 uppercase tracking-widest mb-1">
-          {product.origin}
-        </p>
-        <h4 className="text-sm font-bold text-ink-900 leading-snug mb-auto">{product.name}</h4>
-        <p className="text-base font-bold text-navy-700 mt-3">{formatINR(product.price)}</p>
+
+      {/* Body */}
+      <div className="p-4 sm:p-5 flex flex-col flex-1">
+        <h3 className="text-sm sm:text-base font-bold text-ink-900 group-hover:text-navy-700 leading-snug line-clamp-2 transition-colors">
+          {product.name}
+        </h3>
+
+        <div className="mt-auto pt-3.5 border-t border-line-100 flex items-center justify-between gap-2">
+          <span className="text-base sm:text-lg font-bold text-navy-700">
+            {formatINR(product.price)}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-gold-600 group-hover:text-navy-700 transition-colors">
+            View
+            <svg
+              className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2.5}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </span>
+        </div>
       </div>
     </Link>
   )
@@ -135,6 +187,7 @@ export default function ProductDetail() {
 
   // ── Fetch product ────────────────────────────────────────────────────────────
   useEffect(() => {
+    window.scrollTo({top: 0, behavior: 'smooth'})
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -592,6 +645,58 @@ export default function ProductDetail() {
           </div>
         </div>
       </div>
+      {/* ══════════════════════════════════════════════════════════════════════
+          YOU MIGHT ALSO LIKE SECTION
+      ══════════════════════════════════════════════════════════════════════ */}
+      {related.length > 0 && (
+        <section className="mt-12 bg-cream-100/70 border-t border-line-200 py-12 md:py-16">
+          <div className="max-w-content mx-auto px-6">
+            {/* Section header */}
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-7 md:mb-9">
+              <div>
+                <div className="inline-flex items-center gap-2 mb-2">
+                  <span className="h-px w-5 bg-gold-500 rounded-full" />
+                  <span className="text-[11px] font-semibold text-gold-600 tracking-[0.22em] uppercase">
+                    Curated From the Valleys
+                  </span>
+                </div>
+                <h2 className="text-2xl md:text-3xl font-bold text-ink-900 tracking-tight">
+                  You Might Also Like
+                </h2>
+              </div>
+
+              <Link
+                to="/shop"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-navy-700 hover:text-gold-600 uppercase tracking-wider transition-colors self-start sm:self-auto"
+              >
+                Explore Full Collection
+                <svg
+                  className="w-4 h-4"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2.5}
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                </svg>
+              </Link>
+            </div>
+
+            {/* Mobile: horizontal snap-scroll | Tablet/Desktop: 2-3 col grid */}
+            <div
+              className={[
+                'flex gap-4 overflow-x-auto snap-x snap-mandatory pb-3 -mx-6 px-6',
+                'sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-6 sm:overflow-visible sm:pb-0 sm:mx-0 sm:px-0',
+                '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              ].join(' ')}
+            >
+              {related.map((rel) => (
+                <RelatedCard key={rel.id} product={rel} />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   )
 }

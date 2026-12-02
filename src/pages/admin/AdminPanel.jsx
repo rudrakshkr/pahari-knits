@@ -689,7 +689,7 @@ export default function AdminPanel() {
                             <td className="px-4 py-3 pr-5 text-right">
                               <button 
                                 onClick={() => handleDeliver(o.id)} 
-                                disabled={deliveringOrderId === o.id || !o.deliveredAt} 
+                                disabled={deliveringOrderId === o.id || Boolean(o.deliveredAt)} 
                                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${o.deliveredAt ? 'text-emerald-400 bg-emerald-500/10' : 'text-white/30 hover:text-emerald-400 hover:bg-emerald-500/10'}`}
                               >
                                 {deliveringOrderId === o.id ? 'Saving...' : o.deliveredAt ? "Delivered ✓" : "Mark Delivered"}

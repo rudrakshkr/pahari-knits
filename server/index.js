@@ -443,6 +443,28 @@ app.post('/api/returns', requireCustomer, async (req, res) => {
 // ADMIN — GET /api/admin/returns
 // Fetches all returns, including the full order details and items.
 // ══════════════════════════════════════════════════════════════════════════════
+app.get('/api/admin/returns', requireAdmin, async (req, res) => {
+  try {
+    const returns = await prisma.return.findMany({
+      include: {
+        order: {
+          include: { items: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return res.json({ success: true, returns })
+  } catch (err) {
+    console.error('GET /api/admin/returns error:', err)
+    return res.status(500).json({ success: false, error: 'Failed to fetch returns.' })
+  }
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ADMIN — POST /api/admin/returns
+// Handles "Mark Received", "Mark Refunded", and "Reject Return" actions.
+// ══════════════════════════════════════════════════════════════════════════════
 app.post('/api/admin/returns', requireAdmin, async (req, res) => {
   try {
     const { id, action, reason } = req.body || {}
@@ -510,53 +532,6 @@ app.post('/api/admin/returns', requireAdmin, async (req, res) => {
     return res.status(500).json({ success: false, error: 'Failed to process return.' })
   }
 })
-
-// ══════════════════════════════════════════════════════════════════════════════
-// ADMIN — POST /api/admin/returns
-// Handles "Mark Received", "Mark Refunded", and "Reject Return" actions.
-// ══════════════════════════════════════════════════════════════════════════════
-app.post('/api/admin/returns', requireAdmin, async (req, res) => {
-  try {
-    // 1. Extract 'reason' along with id and action
-    const { id, action, reason } = req.body;
-    let dataToUpdate = {};
-
-    if (action === 'receive') {
-      dataToUpdate = { receivedAt: new Date(), status: 'RECEIVED' };
-      console.log(`📦  Return ${id} marked as received!`);
-      
-    } else if (action === 'refund') {
-      dataToUpdate = { refundedAt: new Date(), status: 'REFUNDED' };
-      console.log(`💸  Return ${id} marked as refunded!`);
-      
-    } else if (action === 'reject') {
-      // 2. Add the rejection logic and validate the reason
-      if (!reason || !reason.trim()) {
-        return res.status(400).json({ success: false, error: 'Rejection reason is required.' });
-      }
-      dataToUpdate = { 
-        rejectedAt: new Date(), 
-        rejectionReason: reason, 
-        status: 'REJECTED' 
-      };
-      console.log(`❌  Return ${id} marked as rejected. Reason: "${reason}"`);
-      
-    } else {
-      return res.status(400).json({ success: false, error: 'Invalid action.' });
-    }
-
-    const updatedReturn = await prisma.return.update({
-      where: { id: id },
-      data: dataToUpdate,
-    });
-
-    res.json({ success: true, return: updatedReturn });
-
-  } catch (err) {
-    console.error('POST /api/admin/returns error:', err);
-    res.status(500).json({ success: false, error: 'Failed to process return.' });
-  };
-});
 
 
 app.post('/api/orders/:id/deliver', requireAdmin, async (req, res) => {
